@@ -10,8 +10,16 @@
 # wakes the radio, so a known value is refreshed only every 5 min; while the
 # mouse has not answered yet it retries every 30 s.
 
-export LC_ALL=C
-runtime=${XDG_RUNTIME_DIR:-$HOME/.cache}
+# bspwmrc starts polybar, so the bar and every module script inherit bspwm's
+# IPC sockets (fds 3..7). A long-lived module that keeps such a socket open
+# without reading it lets bspwm block in write() forever: bspc stops answering
+# and the whole desktop freezes. Drop everything we did not open ourselves.
+for _fd in $(seq 3 63); do
+	eval "exec ${_fd}>&-" 2>/dev/null || true
+done
+unset _fd
+
+runtime=${XDG_RUNTIME_DIR:-/tmp}
 mkdir -p -- "$runtime" || exit 1
 exec 9>"$runtime/polybar-devices.lock"
 flock -n 9 || exit 0
@@ -49,6 +57,12 @@ bt_battery() {
 
 refresh_mouse() {
     local now=$EPOCHSECONDS json pct charging notified status
+    # A missing dongle is cheaper to check over USB than over hidraw timeouts.
+    if ! lsusb -d 373b:10c9 >/dev/null 2>&1; then
+        mouse_pct=""
+        mouse_next=$((now + MOUSE_PERIOD))
+        return
+    fi
     json=$(timeout -k 1 4 vxe-battery --json 2>/dev/null 9>&-)
     status=$?
     if [[ $status == 3 ]]; then
@@ -83,8 +97,13 @@ refresh_mouse() {
     fi
 }
 
+# Polybar kills tail scripts on reload; finish fast instead of holding the lock.
+trap 'exit 0' TERM INT
+
 while :; do
-    # If Polybar died without stopping the module, don't poll forever.
+    # If Polybar died without stopping the module, don't poll forever holding
+    # the lock: an orphan here would make every future instance exit silently
+    # and leave the bar without a battery label.
     read -r proc_stat <"/proc/$$/stat" || exit 0
     read -r _ parent _ <<<"${proc_stat##*) }"
     [[ $parent != 1 ]] || exit 0
