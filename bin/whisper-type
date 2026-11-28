@@ -114,8 +114,8 @@ def bounded(argv, seconds, *, data=None, capture=True, env=None):
 
 
 def notify(mode, message, *, error=False):
-    title = f"Whisper · {'GPU / CUDA' if mode == 'gpu' else 'CPU'}"
-    print(f"{title}: {message}", file=sys.stderr, flush=True)
+    title = "Whisper"
+    print(f"[Whisper · {mode}] {message}", file=sys.stderr, flush=True)
     if shutil.which("notify-send"):
         try:
             bounded(["notify-send", "-a", "Whisper", "-u", "critical" if error else "normal",
@@ -130,7 +130,7 @@ def run_dir():
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise DictationError(f"Каталог записи должен быть приватным (0700): {path}")
+        raise DictationError(f"Recording directory must be private (0700): {path}")
     return path
 
 
@@ -147,7 +147,7 @@ def request_stop(path):
 def require_tools(*names):
     missing = [name for name in names if not shutil.which(name)]
     if missing:
-        raise DictationError("Не найдены команды: " + ", ".join(missing))
+        raise DictationError("Missing tools: " + ", ".join(missing))
 
 
 def validate_wav(path):
@@ -156,14 +156,14 @@ def validate_wav(path):
             frames = recording.getnframes()
             if (recording.getframerate(), recording.getnchannels(), recording.getsampwidth(),
                     recording.getcomptype()) != (RATE, 1, 2, "NONE"):
-                raise DictationError("Нужен WAV PCM 16 бит, 16 кГц, моно.")
+                raise DictationError("Recording must be 16 kHz mono PCM WAV.")
             if not RATE // 5 <= frames <= RATE * (RECORD_LIMIT + 1):
-                raise DictationError("Нет записи или она слишком короткая/длинная.")
+                raise DictationError("Recording is missing or too short/long.")
             raw = recording.readframes(frames)
             if len(raw) != frames * 2:
-                raise DictationError("Запись оборвалась: WAV не дописан.")
+                raise DictationError("Recording was cut off: incomplete WAV.")
     except (OSError, EOFError, wave.Error) as exc:
-        raise DictationError(f"Не удалось прочитать WAV: {exc}") from exc
+        raise DictationError(f"Cannot read the WAV: {exc}") from exc
 
     samples = array("h", raw)
     if sys.byteorder != "little":
@@ -172,7 +172,7 @@ def validate_wav(path):
     mean = sum(samples) / frames
     power = sum(sample * sample for sample in samples) / frames - mean**2
     if power < SILENCE_RMS**2:
-        raise DictationError("В записи тишина. Проверь микрофон и уровень входа.")
+        raise DictationError("Silence detected. Check the microphone and input level.")
     return samples
 
 
@@ -187,7 +187,6 @@ def capture(mode, audio, control):
             with audio.with_suffix(".log").open("w+b") as log, child(
                     argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log) as proc:
                 deadline = time.monotonic() + RECORD_LIMIT + 1
-                notify(mode, "Запись… Нажми хоткей ещё раз, чтобы закончить.")
                 stopping = False
                 while proc.poll() is None:
                     check_cancelled()
@@ -197,17 +196,17 @@ def capture(mode, audio, control):
                         pass
                     if stopping or time.monotonic() >= deadline:
                         if not stopping:
-                            raise DictationError("Таймаут записи: аудиопоток не завершился.")
+                            raise DictationError("Recording timeout: the audio stream did not finish.")
                         signal_child(proc, signal.SIGINT)  # ffmpeg writes the WAV trailer
                         try:
                             proc.wait(timeout=3)
                         except subprocess.TimeoutExpired as exc:
-                            raise DictationError("Таймаут завершения записи.") from exc
+                            raise DictationError("Timed out finishing the recording.") from exc
                         break
                 if proc.returncode != 0 and not (stopping and proc.returncode in (255, -signal.SIGINT)):
                     log.seek(max(0, log.tell() - 1000))
                     detail = log.read().decode("utf-8", "replace").strip()
-                    raise DictationError(f"Сбой записи (ffmpeg {proc.returncode}). {detail}")
+                    raise DictationError(f"Recording failed (ffmpeg {proc.returncode}). {detail}")
     finally:
         control.unlink(missing_ok=True)
     validate_wav(audio)
@@ -231,7 +230,7 @@ def worker_env(mode, python):
 def engine_python():
     python = data_dir() / "venv/bin/python"
     if not os.access(python, os.X_OK):
-        raise DictationError("Нет окружения faster-whisper. Запусти bin/whisper-setup из репозитория.")
+        raise DictationError("faster-whisper is not set up. Run bin/whisper-setup from the repository.")
     return python
 
 
@@ -241,7 +240,7 @@ def cuda_devices():
 
     count = ctranslate2.get_cuda_device_count()
     if not count or "float16" not in ctranslate2.get_supported_compute_types("cuda"):
-        raise DictationError("CTranslate2 не видит CUDA-устройство с FP16.")
+        raise DictationError("CTranslate2 cannot see a CUDA device with FP16.")
     ctypes.CDLL("libcublas.so.12")
     ctypes.CDLL("libcudnn.so.9")
     return count
@@ -289,7 +288,6 @@ def engine_cli(args):
 def transcribe(mode, audio, python, language):
     modes = ("gpu", "cpu") if mode == "gpu" else ("cpu",)
     for backend in modes:
-        notify(backend, "Распознавание…")
         try:
             result = bounded([str(python), str(Path(__file__).resolve()), "--engine", "transcribe",
                               backend, str(audio), language], LIMIT[backend], env=worker_env(backend, python))
@@ -298,15 +296,15 @@ def transcribe(mode, audio, python, language):
             error = result.stderr.decode("utf-8", "replace").strip()
             if error:
                 print(error, file=sys.stderr)
-            detail = error.splitlines()[-1] if error else f"код {result.returncode}"
+            detail = error.splitlines()[-1] if error else f"exit code {result.returncode}"
         except subprocess.TimeoutExpired:
-            detail = f"таймаут распознавания ({LIMIT[backend]} с)"
+            detail = f"transcription timeout ({LIMIT[backend]} s)"
         except OSError as exc:
             detail = str(exc)
         if backend == "gpu":
-            notify(backend, f"Переход на CPU: {detail[:250]}")
+            notify(backend, f"Falling back to CPU: {detail[:250]}")
         else:
-            raise DictationError(f"Распознавание на CPU не удалось: {detail[:300]}")
+            raise DictationError(f"CPU transcription failed: {detail[:300]}")
 
 
 def xread(argv):
@@ -322,7 +320,7 @@ def xwrite(selection, data):
     result = bounded(["xclip", "-selection", selection, "-in", "-target", "UTF8_STRING", "-silent"],
                      2, data=data, capture=False)
     if result.returncode:
-        raise DictationError(f"xclip не смог заполнить {selection}.")
+        raise DictationError(f"xclip could not fill the {selection} selection.")
 
 
 def xselection(selection, target):
@@ -381,7 +379,7 @@ def main(args):
     language = args.language or "ru"
     if mode == "cpu":
         if args.check_gpu:
-            raise DictationError("--check-gpu нельзя запускать в режиме --cpu.")
+            raise DictationError("--check-gpu cannot be used in --cpu mode.")
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
     if args.check_gpu:
         python = engine_python()
@@ -400,14 +398,14 @@ def main(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             if args.paste_text or not request_stop(control):
-                notify(mode, "Диктовка уже занята. Дождись завершения обработки.")
+                notify(mode, "Busy — wait for the current dictation to finish.")
             return
         control.unlink(missing_ok=True)
         require_tools("xclip", "xdotool", "xprop")
         window = active_window()
         if args.paste_text:
             if sys.stdin.isatty():
-                raise DictationError("Передай текст для --paste-text через stdin.")
+                raise DictationError("Pipe the text for --paste-text via stdin.")
             text = sys.stdin.read()
         else:
             require_tools("ffmpeg")
@@ -417,11 +415,11 @@ def main(args):
                 capture(mode, audio, control)
                 mode, text = transcribe(mode, audio, python, language)
         if not text.strip():
-            raise DictationError("Речь не распознана; буфер обмена не изменён.")
+            raise DictationError("No speech recognized; the clipboard was not touched.")
         if paste(text, window, args.paste, args.restore_clipboard):
-            notify(mode, "Готово: отправлена команда вставки.")
+            pass
         else:
-            notify(mode, "Текст в буфере. Вставь вручную в нужное окно.")
+            notify(mode, "Transcript copied to the clipboard — paste it manually.")
 
 
 if __name__ == "__main__":

@@ -34,11 +34,11 @@ bindings from `config/sxhkd/sxhkdrc` into your local `sxhkdrc`, and reload
 # Expected after setup: CUDA devices: 1; float16 OK
 ```
 
-In a blank editor, press `Super+D`, speak, then press it again. Expect
-GPU recording/processing notifications and pasted text. To exercise the CPU
-fallback on purpose, run `CUDA_VISIBLE_DEVICES='' ./bin/whisper-type --gpu`
-and stop that recording with a second invocation. It should announce the
-fallback rather than stall.
+In a blank editor, press `Super+D`, speak, then press it again. Expect the
+text to appear without any busy notifications; errors and the CPU-fallback
+notice are shown in English. To exercise the CPU fallback on purpose, run
+`CUDA_VISIBLE_DEVICES='' ./bin/whisper-type --gpu` and stop that recording
+with a second invocation. It should announce the fallback rather than stall.
 
 On the laptop in this repo, test the CPU path with the GPU already suspended:
 
@@ -47,7 +47,7 @@ watch -n 0.5 cat /sys/bus/pci/devices/0000:01:00.0/power/runtime_status
 ```
 
 Keep that output visible, focus a blank editor, use `Super+Shift+D`, speak,
-and press the same shortcut again. Expect `CPU` notifications and
+and press the same shortcut again. Expect the text to appear with
 `suspended` throughout if no other process is using the GPU. Do not run
 `nvidia-smi` or `--check-gpu` during this test: both can wake the GPU.
 

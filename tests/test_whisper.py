@@ -37,13 +37,13 @@ class Dictation(unittest.TestCase):
     def test_audio_validation(self):
         WHISPER["validate_wav"](self.wav())
         error = WHISPER["DictationError"]
-        with self.assertRaisesRegex(error, "тишина"):
+        with self.assertRaisesRegex(error, "Silence"):
             WHISPER["validate_wav"](self.wav(0))
-        with self.assertRaisesRegex(error, "16 кГц"):
+        with self.assertRaisesRegex(error, "16 kHz"):
             WHISPER["validate_wav"](self.wav(rate=44100))
         path = self.wav()
         path.write_bytes(path.read_bytes()[:-2])
-        with self.assertRaisesRegex(error, "не дописан"):
+        with self.assertRaisesRegex(error, "incomplete"):
             WHISPER["validate_wav"](path)
 
     def test_timed_out_child_is_reaped_even_if_it_ignores_term(self):
