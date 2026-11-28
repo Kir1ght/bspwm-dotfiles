@@ -434,11 +434,11 @@ def patch_dunst(palette: dict[str, str]) -> None:
         return
     section_colors = {
         "global": {"frame_color": palette["accent"], "separator_color": palette["bg_light"]},
-        "urgency_low": {"background": palette["bg"], "frame_color": palette["fg_dim"],
+        "urgency_low": {"background": f'{palette["bg"]}E6', "frame_color": palette["fg_dim"],
                         "foreground": palette["fg"]},
-        "urgency_normal": {"background": palette["bg"], "frame_color": palette["accent"],
+        "urgency_normal": {"background": f'{palette["bg"]}E6', "frame_color": palette["accent"],
                            "foreground": palette["fg"]},
-        "urgency_critical": {"background": palette["bg"], "frame_color": palette["red"],
+        "urgency_critical": {"background": f'{palette["bg"]}E6', "frame_color": palette["red"],
                              "foreground": palette["fg"]},
     }
     result: list[str] = []

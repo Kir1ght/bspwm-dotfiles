@@ -412,12 +412,13 @@ def main(args):
             python = engine_python()
             with tempfile.TemporaryDirectory(prefix="audio-", dir=directory) as work:
                 audio = Path(work) / "input.wav"
+                notify(mode, "Recording — press the hotkey again to stop.")
                 capture(mode, audio, control)
                 mode, text = transcribe(mode, audio, python, language)
         if not text.strip():
             raise DictationError("No speech recognized; the clipboard was not touched.")
         if paste(text, window, args.paste, args.restore_clipboard):
-            pass
+            notify(mode, "Done")
         else:
             notify(mode, "Transcript copied to the clipboard — paste it manually.")
 

@@ -34,9 +34,10 @@ bindings from `config/sxhkd/sxhkdrc` into your local `sxhkdrc`, and reload
 # Expected after setup: CUDA devices: 1; float16 OK
 ```
 
-In a blank editor, press `Super+D`, speak, then press it again. Expect the
-text to appear without any busy notifications; errors and the CPU-fallback
-notice are shown in English. To exercise the CPU fallback on purpose, run
+In a blank editor, press `Super+D`, speak, then press it again. Expect a
+short `Recording…` marker when the dictation starts and a `Done` marker once
+the text is pasted; errors and the CPU-fallback notice are shown in English.
+To exercise the CPU fallback on purpose, run
 `CUDA_VISIBLE_DEVICES='' ./bin/whisper-type --gpu` and stop that recording
 with a second invocation. It should announce the fallback rather than stall.
 

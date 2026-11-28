@@ -1,20 +1,24 @@
+# Rofi-style notification cards: same font, radius, palette and flat frame as
+# config/rofi/shared.rasi. Colors are patched by ~/.config/theme/apply.py —
+# only the layout lives here.
+
 [global]
   monitor = 0
   follow = mouse
   shrink = no
-  padding = 20
-  horizontal_padding = 20
-  
+  padding = 12
+  horizontal_padding = 12
+
   offset = 16x60
   origin = top-right
 
-  frame_width = 2
+  frame_width = 1
   separator_height = 2
-  frame_color = "#9080da"
-  separator_color = "#312e3d"
+  frame_color = "#818ada"
+  separator_color = "#2e303d"
 
   sort = no
-  font = JetBrainsMono Nerd Font 15
+  font = JetBrainsMono Nerd Font 12
   markup = full
   format = "<b>%s</b>\n%b"
   alignment = left
@@ -26,31 +30,31 @@
   show_indicators = yes
 
   icon_position = left
-  max_icon_size= 60
+  max_icon_size = 48
   sticky_history = no
   history_length = 6
   title = Dunst
   class = Dunst
-  corner_radius = 8
+  corner_radius = 12
 
   mouse_left_click = close_current
   mouse_middle_click = do_action
   mouse_right_click = close_all
 
 [urgency_low]
-  background = "#141319"
-  frame_color = "#928fa3"
+  background = "#131319E6"
+  frame_color = "#8f91a3"
   foreground = "#ececee"
   timeout = 5
 
 [urgency_normal]
-  background = "#141319"
-  frame_color = "#9080da"
+  background = "#131319E6"
+  frame_color = "#818ada"
   foreground = "#ececee"
   timeout = 5
 
 [urgency_critical]
-  background = "#141319"
+  background = "#131319E6"
   frame_color = "#d87981"
   foreground = "#ececee"
   timeout = 10
