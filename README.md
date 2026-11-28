@@ -107,11 +107,26 @@ Wi-Fi power save and USB autosuspend disabled. AAC is a clean alternative if
 ### 📊 Polybar
 
 bspwm desktops, CPU, memory, temperature, GPU, now-playing, weather, battery,
-volume, network, keyboard layout, device batteries (wireless mouse and
-Bluetooth headset, in one compact label; the mouse warns at 20% and 10%),
-and clock. `polybar-gpu` does not query
+volume, network, keyboard layout and clock. `polybar-gpu` does not query
 `nvidia-smi` while the GPU is asleep; otherwise it would wake up every few
-seconds.
+seconds. The system cluster (CPU, memory, temperature, GPU) uses the dimmed
+palette tier, so the focused workspace and the player stand out.
+
+The battery doubles as the power-profile switch (power-profiles-daemon):
+
+- **click the icon** — cycle the profile balanced → performance →
+  power-saver. The icon shows the active one: the capacity ramp for
+  balanced, a leaf for `power-saver` (Eco), a bolt for `performance`
+  (Perf), and a plug while charging. `bin/power-profile` performs the
+  switch over D-Bus (`busctl`), rotating through the profiles under a
+  lock so rapid clicks cannot collapse into a single transition.
+- **click the percentage** — a compact Rofi popup with the laptop charge
+  and the battery levels of the wireless mouse (read straight from its
+  2.4 GHz dongle) and the Bluetooth headset (BlueZ). On battery the
+  percentage turns red at 10%.
+
+Both click targets come from one Polybar module: `bin/polybar-battery`
+emits action tags, so the icon and the percentage run different commands.
 
 ### 🎮 NVIDIA runtime PM
 
@@ -420,7 +435,8 @@ brief dongle dropout does not switch the pad back on.
 prints `87% (charging)`. `--percent` prints just the number for scripts,
 `--json` the full reply. It needs `system/udev/71-vxe-mouse.rules` installed
 (`install.sh` does that) so the logged-in user may open the dongle's HID
-interface.
+interface. Clicking the battery percentage in Polybar lists this value next to
+the laptop and headset charge.
 
 ### 🖐️ Gestures
 
