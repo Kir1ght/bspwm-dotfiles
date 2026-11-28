@@ -63,7 +63,7 @@ program = "/usr/bin/fish"
 
 [window]
 dynamic_title = true
-opacity = 1.0
+opacity = 0.92
 title = "Alacritty"
 
 [window.class]
