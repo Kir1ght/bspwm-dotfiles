@@ -6,10 +6,30 @@
 # last track on the bar. The script always prints exactly one line (possibly
 # empty) and exits 0: Polybar hides a custom/script module only when the
 # output is empty AND the exit status is 0.
+#
+# The label is state-aware: playing tracks use the wallpaper accent, paused
+# ones the dim foreground. Both are read from the generated colors.ini, so
+# the module follows the palette automatically.
 
 set -euo pipefail
 
 readonly LIMIT=1
+
+colors_ini="${XDG_CONFIG_HOME:-$HOME/.config}/polybar/colors.ini"
+accent=$(sed -n 's/^accent[[:space:]]*=[[:space:]]*//p' "$colors_ini" 2>/dev/null | head -n1 || true)
+fg_dim=$(sed -n 's/^fg-dim[[:space:]]*=[[:space:]]*//p' "$colors_ini" 2>/dev/null | head -n1 || true)
+accent=${accent:-#818ada}
+fg_dim=${fg_dim:-#8f91a3}
+
+emit() { # status icon text
+    local status=$1 icon=$2 text=$3 color
+    if [[ $status == "Playing" ]]; then
+        color=$accent
+    else
+        color=$fg_dim
+    fi
+    printf '%%{F%s}%s %s%%{F-}\n' "$color" "$icon" "$text"
+}
 
 line=$(timeout "$LIMIT" playerctl metadata --format \
     $'{{status}}\t{{artist}}\t{{title}}' 2>/dev/null || true)
@@ -19,9 +39,9 @@ if [[ "$status" == "Playing" || "$status" == "Paused" ]]; then
     icon='󰐊'
     [[ "$status" == "Paused" ]] && icon='󰏤'
     if [[ -n "$artist" && -n "$title" ]]; then
-        printf '%s %s\n' "$icon" "${artist} - ${title:0:40}"
+        emit "$status" "$icon" "${artist} - ${title:0:40}"
     elif [[ -n "$title$artist" ]]; then
-        printf '%s %s\n' "$icon" "${title:-$artist}"
+        emit "$status" "$icon" "${title:-$artist}"
     else
         printf '\n'
     fi
@@ -31,11 +51,13 @@ fi
 if command -v mpc >/dev/null 2>&1; then
     current=$(timeout "$LIMIT" mpc current 2>/dev/null || true)
     if [[ -n "$current" ]]; then
+        status=Playing
         icon='󰐊'
         if timeout "$LIMIT" mpc status 2>/dev/null | sed -n '2p' | grep -q '\[paused\]'; then
+            status=Paused
             icon='󰏤'
         fi
-        printf '%s %s\n' "$icon" "${current:0:40}"
+        emit "$status" "$icon" "${current:0:40}"
         exit 0
     fi
 fi
