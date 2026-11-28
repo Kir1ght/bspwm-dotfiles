@@ -55,5 +55,5 @@ pct_color=$fg
 (( capacity <= 10 )) && [[ $status != Charging ]] && pct_color=$red
 
 line="%{A1:~/.local/bin/power-profile --toggle:}%{F${icon_color}}${icon}%{F-}%{A}"
-line+=" %{A1:~/.local/bin/battery-menu:}%{F${pct_color}}${capacity}%%%{F-}%{A}"
+line+=" %{A1:~/.local/bin/battery-menu:}%{F${pct_color}}${capacity}%%{F-}%{A}"
 printf '%s\n' "$line"
