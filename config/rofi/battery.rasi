@@ -1,0 +1,16 @@
+@import "shared.rasi"
+
+/* Small info popup: laptop, mouse and headset battery levels. */
+
+window {
+    width: calc(42% min 46ch);
+}
+
+listview {
+    lines: 4;
+    fixed-height: false;
+}
+
+inputbar {
+    enabled: false;
+}

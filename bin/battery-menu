@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Rofi popup with the laptop, mouse and headset battery levels.
+#
+# Bound to the battery percentage in Polybar (bin/polybar-battery). The mouse
+# value comes from the vendor HID exchange in bin/vxe-battery; the headset
+# value from BlueZ. Both probes are bounded so a sleepy dongle or a slow
+# Bluetooth stack cannot freeze the popup.
+
+set -uo pipefail
+
+LIMIT=4
+
+laptop_line() {
+    local cap status text
+    cap=$(cat /sys/class/power_supply/BAT0/capacity 2>/dev/null) || return 0
+    status=$(cat /sys/class/power_supply/BAT0/status 2>/dev/null || true)
+    case $status in
+        Charging)    text="charging" ;;
+        Discharging) text="discharging" ;;
+        Full)        text="full" ;;
+        "")          text="unknown" ;;
+        *)           text=${status,,} ;;
+    esac
+    printf '󰂀  Laptop    %s%%  (%s)\n' "$cap" "$text"
+}
+
+mouse_line() {
+    local json pct charging
+    command -v vxe-battery >/dev/null 2>&1 || return 0
+    json=$(timeout -k 1 "$LIMIT" vxe-battery --json 2>/dev/null) || return 0
+    pct=$(sed -n 's/.*"percent": *\([0-9][0-9]*\).*/\1/p' <<<"$json" | head -n1)
+    [ -n "$pct" ] || return 0
+    charging=""
+    grep -q '"charging": true' <<<"$json" && charging="  (charging)"
+    printf '󰍽  Mouse     %s%%%s\n' "$pct" "$charging"
+}
+
+headset_line() {
+    local mac info batt icon
+    while read -r mac; do
+        [ -n "$mac" ] || continue
+        info=$(timeout 2 bluetoothctl info "$mac" 2>/dev/null) || continue
+        batt=$(sed -n 's/^[[:space:]]*Battery Percentage:.*(\([0-9][0-9]*\)).*/\1/p' <<<"$info" | head -n1)
+        [ -n "$batt" ] || continue
+        icon=$(sed -n 's/^[[:space:]]*Icon: //p' <<<"$info" | head -n1)
+        [[ $icon == audio-* ]] || continue
+        printf '󰋋  Headset   %s%%\n' "$batt"
+        return 0
+    done < <(timeout 3 bluetoothctl devices Connected 2>/dev/null | awk '{print $2}')
+}
+
+lines="$( { laptop_line; mouse_line; headset_line; } | sed '/^$/d' )"
+[ -n "$lines" ] || lines="No battery data"
+
+if [ "${1:-}" = "--dump" ]; then
+    printf '%s\n' "$lines"
+    exit 0
+fi
+
+printf '%s\n' "$lines" | rofi -dmenu -no-custom -p "battery" \
+    -theme "${XDG_CONFIG_HOME:-$HOME/.config}/rofi/battery.rasi"

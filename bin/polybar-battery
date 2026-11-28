@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Battery label with a power-profile indicator for Polybar.
+#
+# Left click on the icon cycles the power profile (balanced -> performance ->
+# power-saver): the icon doubles as the profile indicator — balanced keeps the
+# usual battery ramp, while Eco/Perf reuse the glyphs of bin/power-profile.
+# Left click on the percentage opens the Rofi battery menu (bin/battery-menu).
+#
+# Actions are emitted as Polybar action tags, so the icon and the label can
+# react differently to clicks from a single module.
+
+set -uo pipefail
+
+COLORS="${XDG_CONFIG_HOME:-$HOME/.config}/polybar/colors.ini"
+BAT="/sys/class/power_supply/${BATTERY:-BAT0}"
+
+read_color() { awk -F' = ' -v key="$1" '$1 == key {print $2; exit}' "$COLORS" 2>/dev/null; }
+accent=$(read_color accent)
+fg=$(read_color foreground)
+red=$(read_color red)
+accent=${accent:-#818ada}
+fg=${fg:-#ececee}
+red=${red:-#d87981}
+
+capacity=$(cat "$BAT/capacity" 2>/dev/null || true)
+status=$(cat "$BAT/status" 2>/dev/null || true)
+[[ $capacity =~ ^[0-9]+$ ]] || { printf '\n'; exit 0; }
+
+# Same busctl probe as bin/power-profile: powerprofilesctl is slower and can
+# abort during shutdown when polled.
+profile=$(busctl --system get-property net.hadess.PowerProfiles \
+          /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile 2>/dev/null |
+          sed -n 's/^s "\(.*\)"$/\1/p')
+
+if [[ $status == Charging ]]; then
+    icon=$'\uf1e6'   # fa-plug
+    icon_color=$accent
+else
+    case $profile in
+        power-saver) icon=$'\uf06c'; icon_color=$accent ;;   # fa-leaf, like Eco
+        performance) icon=$'\uf0e7'; icon_color=$accent ;;   # fa-bolt, like Perf
+        *)
+            if   (( capacity >= 88 )); then icon=$'\uf240'
+            elif (( capacity >= 63 )); then icon=$'\uf241'
+            elif (( capacity >= 38 )); then icon=$'\uf242'
+            elif (( capacity >= 13 )); then icon=$'\uf243'
+            else                            icon=$'\uf244'
+            fi
+            icon_color=$fg
+            ;;
+    esac
+fi
+
+pct_color=$fg
+(( capacity <= 10 )) && [[ $status != Charging ]] && pct_color=$red
+
+line="%{A1:~/.local/bin/power-profile --toggle:}%{F${icon_color}}${icon}%{F-}%{A}"
+line+=" %{A1:~/.local/bin/battery-menu:}%{F${pct_color}}${capacity}%%%{F-}%{A}"
+printf '%s\n' "$line"
