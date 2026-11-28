@@ -6,6 +6,8 @@ export PATH="$HOME/.local/bin:$PATH"
 export LIBVA_DRIVER_NAME=radeonsi
 export MOZ_DRM_DEVICE=/dev/dri/renderD129
 export SAL_DISABLE_OPENCL=1
+# Qt apps (Audacious, etc.) follow the GTK "Dynamic" palette from the wallpaper
+export QT_QPA_PLATFORMTHEME=gtk3
 
 safe_exec="$HOME/.local/bin/desktop-no-fds"
 bspc() { timeout -k 1 1 bspc "$@"; }
@@ -161,6 +163,9 @@ background "$HOME/bin/cursor_tracker.sh"
 
 # Swappy
 bspc rule -a Swappy state=floating centered=on
+
+# Audacious — compact floating player (position is remembered by Qt)
+bspc rule -a Audacious state=floating
 
 # window rule
 # bspc config focus_follows_pointer false

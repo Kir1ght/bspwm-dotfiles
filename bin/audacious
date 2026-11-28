@@ -1,0 +1,4 @@
+#!/bin/sh
+# GTK layout with the big Album Art dock, styled by ~/.themes/Audacious.
+export GTK_THEME=Audacious
+exec /usr/sbin/audacious "$@"

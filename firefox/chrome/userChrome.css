@@ -1,270 +1,248 @@
+@import url("file:///home/kiri/.config/theme/firefox-palette.css");
+
+@layer fallback {
+  :root {
+    --uc-bg: #141319;
+    --uc-bg-2: #1f1d28;
+    --uc-bg-3: #1f1d28;
+    --uc-border: #302e3d;
+    --uc-fg: #ececee;
+    --uc-muted: #928fa3;
+    --uc-accent: #8e81da;
+    --uc-accent-2: #c18cd9;
+  }
+}
+
+/* =========================================================
+   Dynamic / bspwm system theme for Firefox 160
+   Palette from ~/.config/theme (wallpaper generated)
+   ========================================================= */
+
 :root {
-  --arrowpanel-menuitem-padding: 0 4px !important; 
-  --tab-curve-width: 0px; 
-  --tabs-border: transparent !important; 
-  --tab-border-radius: 0 !important; 
-   
-  /* Color Variables */
-  --ff-bg: #1a1b26;
-  --ff-icon-color: #e0fbfc;
-  --zproge-sidebar-color: #e0fbfc;
-  --ff-tab-selected-bg: #4d4168;
-  --ff-urlbar-color: #98c1d9;
-  --ff-urlbar-focused-color: #e0fbfc;
-  --ff-urlbar-results-color: #e0fbfc;
-  --ff-urlbar-results-url-color: #98c1d9;
-  
-  /* Browser Fonts */
-  --ff-urlbar-results-font-family: "JetBrainsMono Nerd Font", medium;
-  --ff-urlbar-results-font-weight: 700;
 
-  /* Overriden Firefox variables */
-  --autocomplete-popup-background: var(--ff-bg) !important;
-  --default-arrowpanel-background: var(--ff-bg) !important;
-  --default-arrowpanel-color: #fefefa !important;
-  --lwt-toolbarbutton-icon-fill: var(--ff-icon-color) !important;
-  --panel-disabled-color: #f9f9fa80;
-  --toolbar-bgcolor: var(--ff-bg) !important;
-  --urlbar-separator-color: transparent !important;
+  color-scheme: dark !important;
+
+  /* classic token names */
+  --toolbar-bgcolor: var(--uc-bg) !important;
+  --toolbar-color: var(--uc-fg) !important;
+  --toolbar-field-background-color: var(--uc-bg-3) !important;
+  --toolbar-field-color: var(--uc-fg) !important;
+  --toolbar-field-border-color: var(--uc-border) !important;
+  --toolbar-field-background-color-focus: var(--uc-bg-3) !important;
+  --toolbar-field-focus-background-color: var(--uc-bg-3) !important;
+  --toolbar-field-focus-color: var(--uc-fg) !important;
+  --toolbar-field-border-color-focus: var(--uc-accent) !important;
+  --toolbar-field-focus-border-color: var(--uc-accent) !important;
+  --lwt-accent-color: var(--uc-bg) !important;
+  --lwt-text-color: var(--uc-fg) !important;
+  --lwt-toolbar-field-background-color: var(--uc-bg-3) !important;
+  --lwt-toolbar-field-color: var(--uc-fg) !important;
+  --lwt-toolbarbutton-icon-fill: var(--uc-fg) !important;
+  --lwt-selected-tab-background-color: var(--uc-bg-3) !important;
+  --focus-outline-color: var(--uc-accent) !important;
+
+  /* Firefox 160 tab tokens */
+  --tab-background-color: transparent !important;
+  --tab-background-color-hover: rgba(255, 255, 255, 0.06) !important;
+  --tab-background-color-selected: color-mix(in srgb, var(--uc-accent) 28%, transparent) !important;
+  --tab-border-color: transparent !important;
+  --tab-border-color-hover: rgba(255, 255, 255, 0.05) !important;
+  --tab-border-color-selected: color-mix(in srgb, var(--uc-accent) 55%, transparent) !important;
+  --tab-text-color: var(--uc-fg) !important;
+  --tab-text-color-selected: var(--uc-fg) !important;
+  --tab-box-shadow-selected: 0 0 14px -5px var(--uc-accent) !important;
+  --tab-border-radius: 10px !important;
+  --tab-min-height: 36px !important;
+  --tab-margin-block: 4px !important;
+
+  /* panels */
+  --panel-background: var(--uc-bg-3) !important;
+  --panel-color: var(--uc-fg) !important;
+  --panel-border-color: var(--uc-border) !important;
+  --panel-separator-color: var(--uc-border) !important;
+  --arrowpanel-background: var(--uc-bg-3) !important;
+  --arrowpanel-color: var(--uc-fg) !important;
+  --arrowpanel-border-color: var(--uc-border) !important;
+  --newtab-background-color: var(--uc-bg) !important;
+  --sidebar-background-color: var(--uc-bg) !important;
+  --sidebar-text-color: var(--uc-fg) !important;
+  --toolbarbutton-hover-background: rgba(255, 255, 255, 0.07) !important;
+  --toolbarbutton-active-background: rgba(255, 255, 255, 0.12) !important;
+  --toolbarbutton-inner-padding: 6px !important;
 }
 
-.tabbrowser-tab[selected="true"] .tab-background {
-  background: var(--ff-tab-selected-bg) !important;
+/* ---------- window chrome ---------- */
+
+#navigator-toolbox {
+  background-color: var(--uc-bg) !important;
+  border-bottom: 1px solid var(--uc-border) !important;
+  padding-top: 2px !important;
 }
 
-
-/* Make all tabs small except selected one */ 
-.tabbrowser-tab[fadein]:not([selected]):not([pinned]) { 
-    max-width: 150px !important; 
-    min-width: 150px !important; 
-} 
-
-/* Make selected tabs to bigger */ 
-.tabbrowser-tab[selected][fadein]:not([pinned]) { 
-    max-width: 200px !important; 
-    min-width: 200px !important; 
-} 
-
-
-/* Reduce spacing between pinned and regular tabs */ 
-#tabbrowser-tabs[haspinnedtabs]:not([positionpinnedtabs])>#tabbrowser-arrowscrollbox>.tabbrowser-tab[first-visible-unpinned-tab] { 
-    margin-inline-start: initial !important; 
-} 
-
-/* Show the favicon for tabs that are pinned */ 
-hbox.tab-content[pinned=true] .tab-icon-image { 
-  display: initial !important; 
-} 
-
-hbox.tab-content[pinned=true] .tab-text { 
-  display: none !important; 
-} 
-
-#tabbrowser-tabs { 
-  --tab-loading-fill: #033433 !important; 
-} 
-
-.tab-line { 
-  display: none !important; 
-} 
-
-/* Customize Browser Tabs */ 
-.tabbrowser-tab {
-  border-radius: 8px !important; 
-  height: 50px !important; 
-  margin-top: 6px !important; 
-  margin-left: 6px !important;
-  margin-bottom: 4px !important;
-  max-height: 80% !important; 
-  min-height: 80% !important; 
-} 
-
-.tabbrowser-tab[soundplaying="false"] { 
-  background-color: #ee6c4d !important; 
-} 
-
-.tab-icon-sound { 
-  display: none !important; 
-} 
-
-.tab-secondary-label[soundplaying="true"]:not([pictureinpicture]){ display: none } 
-
-
-.urlbar-icon > image { 
-  fill: var(--ff-icon-color) !important;
-  color: var(--ff-icon-color) !important;
-} 
-
-.toolbarbutton-text { 
-  color: var(--ff-icon-color)  !important;
-} 
-.urlbar-icon { 
-  color: var(--ff-icon-color)  !important;
-
-} 
-
-#urlbar-results { 
-  font-family: var(--ff-urlbar-results-font-family);
-  font-weight: var(--ff-urlbar-results-font-weight);
-  font-size: 12pt !important; 
-  color: var(--ff-urlbar-results-color) !important;
-} 
-
-#urlbar:not([focused]) > #urlbar-background  { 
-    border: none !important; 
-    box-shadow: none !important; 
-    outline: none !important; 
-} 
-
-.urlbarView-row[type="bookmark"] > span{ 
-  color: green !important; 
-} 
-
-.urlbarView-row[type="switchtab"] > span{ 
-  color: orange !important; 
-} 
-
-.urlbarView-url, .search-panel-one-offs-container { 
-  color: var(--ff-urlbar-results-url-color) !important;
-  font-family: var(--ff-urlbar-results-font-family);
-  font-weight: var(--ff-urlbar-results-font-weight);
-  font-size: 12pt !important; 
-} 
-
-.urlbarView-favicon, .urlbarView-type-icon { 
-  display: none !important; 
-} 
-
-#urlbar-input { 
-  font-size: 12pt !important; 
-  color: var(--ff-urlbar-color) !important;
-  font-family: var(--ff-urlbar-results-font-family) !important;
-  font-weight: var(--ff-urlbar-results-font-weight)!important;
-  text-align: center !important; 
-} 
-
-tracking-protection-icon-container, #identity-box { 
-  display: none; 
-} 
-
-#back-button > .toolbarbutton-icon{ 
-  --backbutton-background: transparent !important; 
-  border: none !important; 
-} 
-
-#back-button { 
-  list-style-image: url("left-arrow.svg") !important; 
-} 
-
-#forward-button { 
-  list-style-image: url("right-arrow.svg") !important; 
-} 
-
-toolbar { 
-  background-image: none !important; 
-} 
-
-#urlbar-background { 
-  outline: none !important; 
-  opacity: .95 !important; 
-} 
-
-#navigator-toolbox, toolbaritem { 
-  border: none !important; 
-} 
-
-#urlbar-background { 
-  background-color: var(--ff-bg) !important;
-  border: none !important; 
-} 
-
-.toolbar-items { 
-  background-color: var(--ff-bg) !important;
-} 
-
-#sidebar-search-container { 
-  background-color: var(--ff-bg) !important;
-} 
-
-box.panel-arrowbox { 
-  display: none; 
-} 
-
-box.panel-arrowcontent { 
-  border-radius: 8px !important; 
-  border: none !important; 
-} 
-
-tab.tabbrowser-tab { 
-  overflow: hidden; 
-} 
-
-tab.tabbrowser-tab:hover { 
-  box-shadow: 0 1px 4px rgba(0,0,0,.05); 
-} 
-
-toolbar#nav-bar { 
-  padding: 8px !important; 
-} 
-
-toolbar#nav-bar { 
-  padding: 4px !important; 
+#TabsToolbar,
+#nav-bar,
+#PersonalToolbar,
+#toolbar-menubar {
+  background: transparent !important;
+  color: var(--uc-fg) !important;
+  box-shadow: none !important;
 }
 
-#urlbar-input:focus { 
-  color: var(--ff-urlbar-focused-color) !important;
-} 
+#nav-bar { padding: 0 8px 6px !important; }
+#toolbar-menubar { padding: 0 6px !important; }
+#PersonalToolbar { padding: 2px 8px 6px !important; }
 
+/* ---------- tabs ---------- */
 
-.megabar[breakout-extend="true"]:not([open="true"]) > #urlbar-background { 
-  box-shadow: none !important; 
-  background-color: transparent !important; 
-} 
+#tabbrowser-tabs { padding-inline: 4px !important; }
+.tabbrowser-tab { padding-inline: 2px !important; }
 
-toolbarbutton { 
-  box-shadow: none !important; 
-} 
+.tabbrowser-tab::before,
+.tabbrowser-tab::after {
+  display: none !important;
+}
 
-toolbarbutton.bookmark-item:hover, 
-#PlacesToolbar menu:hover, 
-#PlacesToolbar menuitem:hover { 
-    background-color: var(--ff-tab-selected-bg) !important;
-} 
+.tab-background {
+  background-color: transparent !important;
+  border: none !important;
+  border-radius: 10px !important;
+  outline: none !important;
+  transition: background-color 120ms ease !important;
+}
 
-.close-icon, .urlbar-icon { 
-  fill: var(--ff-icon-color) !important;
-} 
+/* selected attribute lives on .tab-background, value may be empty */
+.tab-background[selected],
+.tab-background[multiselected] {
+  background-color: color-mix(in srgb, var(--uc-accent) 28%, transparent) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--uc-accent) 55%, transparent),
+              0 0 14px -5px var(--uc-accent) !important;
+}
 
-.sidebar-placesTree { 
-  color: var(--zproge-sidebar-color) !important; 
-} 
+.tabbrowser-tab:hover .tab-background:not([selected]):not([multiselected]) {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
 
-#sidebar-switcher-target { 
-  color: white !important; 
-} 
+.tab-label { color: var(--uc-fg) !important; }
+.tab-close-button { border-radius: 6px !important; }
 
-#sidebar-box { 
-  --sidebar-background-color: var(--ff-bg) !important;
-} 
+#tabs-newtab-button > .toolbarbutton-icon,
+#new-tab-button > .toolbarbutton-icon {
+  border-radius: 8px !important;
+}
 
-splitter#sidebar-splitter { 
-  opacity: 0 !important; 
-} 
+/* ---------- address bar (Firefox 160: .urlbar-background) ---------- */
 
-splitter#sidebar-splitter { 
-  border: none !important; 
-  background-color: transparent !important; 
-} 
+#urlbar > .urlbar-background,
+#searchbar {
+  background-color: var(--uc-bg-3) !important;
+  background-image: none !important;
+  border: 1px solid var(--uc-border) !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
 
-image#sidebar-icon { 
-  display: none; 
-} 
+#urlbar > .urlbar-background:hover {
+  border-color: #474455 !important;
+}
 
-.panel-arrowcontent { 
-  padding: 0px !important; 
-  margin: 0px !important; 
-} 
+#urlbar[focused] > .urlbar-background,
+#urlbar[open] > .urlbar-background {
+  border-color: var(--uc-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--uc-accent) 22%, transparent) !important;
+}
 
-toolbarseparator { 
-  display: none; 
-} 
+#urlbar-input,
+#searchbar .searchbar-textbox {
+  color: var(--uc-fg) !important;
+}
+
+#identity-box { border-radius: 999px !important; }
+
+#urlbar .urlbarView-row { border-radius: 8px !important; }
+
+#urlbar .urlbarView-row[selected] {
+  background-color: color-mix(in srgb, var(--uc-accent) 24%, transparent) !important;
+}
+
+/* ---------- toolbar buttons ---------- */
+
+toolbarbutton > .toolbarbutton-icon,
+toolbarbutton > .toolbarbutton-badge-stack {
+  border-radius: 8px !important;
+}
+
+toolbarbutton:hover > .toolbarbutton-icon,
+toolbarbutton:hover > .toolbarbutton-badge-stack {
+  background: var(--toolbarbutton-hover-background) !important;
+}
+
+#downloads-indicator-progress-inner {
+  background: var(--uc-accent) !important;
+}
+
+/* ---------- panels, menus, popups ---------- */
+
+menupopup,
+panel {
+  --panel-background: var(--uc-bg-3) !important;
+  --panel-color: var(--uc-fg) !important;
+  --panel-border-color: var(--uc-border) !important;
+  --panel-separator-color: var(--uc-border) !important;
+}
+
+menupopup > menuitem,
+menupopup > menu {
+  border-radius: 6px !important;
+}
+
+menupopup > menuitem[_moz-menuactive="true"],
+menupopup > menu[_moz-menuactive="true"] {
+  background-color: color-mix(in srgb, var(--uc-accent) 28%, transparent) !important;
+  color: var(--uc-fg) !important;
+}
+
+/* ---------- sidebar ---------- */
+
+#sidebar-box,
+#sidebar-header,
+#sidebar-main,
+#vertical-tabs {
+  background-color: var(--uc-bg) !important;
+  color: var(--uc-fg) !important;
+}
+
+#sidebar-header {
+  border-bottom: 1px solid var(--uc-border) !important;
+  padding: 8px !important;
+}
+
+#sidebar-splitter {
+  background: var(--uc-border) !important;
+  border: none !important;
+  width: 1px !important;
+}
+
+/* ---------- find bar / misc ---------- */
+
+findbar {
+  background-color: var(--uc-bg) !important;
+  color: var(--uc-fg) !important;
+  border-top: 1px solid var(--uc-border) !important;
+}
+
+.findbar-textbox {
+  background-color: var(--uc-bg-3) !important;
+  border: 1px solid var(--uc-border) !important;
+  border-radius: 8px !important;
+  color: var(--uc-fg) !important;
+}
+
+#statuspanel-label {
+  background-color: var(--uc-bg-3) !important;
+  border: 1px solid var(--uc-border) !important;
+  color: var(--uc-fg) !important;
+  border-radius: 6px !important;
+}
+
+#titlebar { background: transparent !important; }

@@ -1,0 +1,276 @@
+@import url("file:///home/kiri/.themes/Dynamic/gtk-3.0/gtk.css");
+
+/* =========================================================
+   Audacious — the Dynamic palette with a rofi-like surface:
+   flat, rounded, accent-tinted selection, thin borders.
+   Colors come from the imported Dynamic theme (@base_color,
+   @bg_color, @purple, @fg_color), so wallpaper changes follow.
+   ========================================================= */
+
+window,
+window.background,
+.background {
+  background-color: @base_color;
+  color: @fg_color;
+}
+
+menubar,
+menubar > menuitem,
+toolbar,
+headerbar {
+  background-color: @base_color;
+  background-image: none;
+  color: @fg_color;
+  border: none;
+  box-shadow: none;
+}
+
+menubar > menuitem {
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+menubar > menuitem:hover {
+  background-color: mix(@base_color, @fg_color, 0.08);
+}
+
+/* playlist tabs */
+notebook > header {
+  background-color: @base_color;
+  border: none;
+  border-bottom: 1px solid alpha(@fg_color, 0.08);
+  padding: 2px 4px;
+}
+
+notebook > header > tabs > tab {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: alpha(@fg_color, 0.75);
+  margin: 3px 2px;
+  padding: 3px 10px;
+}
+
+notebook > header > tabs > tab:hover {
+  background-color: mix(@base_color, @fg_color, 0.06);
+}
+
+notebook > header > tabs > tab:checked {
+  background-color: mix(@base_color, @fg_color, 0.10);
+  border-color: alpha(@purple, 0.5);
+  color: @purple;
+}
+
+/* playlist */
+treeview.view {
+  background-color: @base_color;
+  color: @fg_color;
+  border: none;
+}
+
+treeview.view:hover {
+  background-color: mix(@base_color, @fg_color, 0.04);
+}
+
+treeview.view:selected,
+treeview.view:selected:focus {
+  background-color: mix(@base_color, @fg_color, 0.10);
+  color: @purple;
+}
+
+*:selected,
+*:selected:focus {
+  background-color: mix(@base_color, @fg_color, 0.14);
+  color: @purple;
+}
+
+treeview.view header button {
+  background-color: @base_color;
+  background-image: none;
+  border: none;
+  border-bottom: 1px solid alpha(@fg_color, 0.08);
+  border-radius: 0;
+  box-shadow: none;
+  color: alpha(@fg_color, 0.65);
+  padding: 4px 8px;
+}
+
+/* search field, rofi inputbar style */
+entry {
+  background-color: mix(@base_color, @fg_color, 0.08);
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  color: @fg_color;
+  caret-color: @purple;
+  padding: 3px 8px;
+}
+
+entry:focus {
+  border-color: @purple;
+}
+
+entry selection {
+  background-color: alpha(@purple, 0.35);
+  color: @fg_color;
+}
+
+/* buttons */
+button {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  box-shadow: none;
+  text-shadow: none;
+  color: @fg_color;
+}
+
+button:hover {
+  background-color: mix(@base_color, @fg_color, 0.08);
+}
+
+button:active,
+button:checked {
+  background-color: mix(@base_color, @fg_color, 0.12);
+  color: @purple;
+}
+
+/* menus and popovers */
+menu,
+.menu,
+popover,
+popover.background {
+  background-color: @bg_color;
+  border: 1px solid alpha(@purple, 0.35);
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 4px;
+}
+
+menuitem {
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+menuitem:hover {
+  background-color: mix(@bg_color, @fg_color, 0.10);
+  color: @fg_color;
+}
+
+/* thin scrollbars */
+scrollbar {
+  background-color: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  background-color: alpha(@fg_color, 0.16);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+scrollbar slider:hover {
+  background-color: alpha(@purple, 0.7);
+}
+
+separator {
+  background-color: alpha(@fg_color, 0.08);
+}
+
+tooltip {
+  background-color: @bg_color;
+  border: 1px solid alpha(@purple, 0.35);
+  border-radius: 8px;
+  color: @fg_color;
+}
+
+@define-color selected_bg_color mix(@base_color, @fg_color, 0.14);
+@define-color theme_selected_bg_color mix(@base_color, @fg_color, 0.14);
+@define-color selected_fg_color @purple;
+@define-color theme_selected_fg_color @purple;
+
+/* =========================================================
+   Larger, player-first scale (not a spreadsheet)
+   ========================================================= */
+
+treeview.view {
+  font-size: 17px;
+  -GtkTreeView-vertical-separator: 10;
+  -GtkTreeView-horizontal-separator: 4;
+}
+
+treeview.view header button {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 6px 10px;
+}
+
+notebook > header > tabs > tab {
+  font-size: 15px;
+  padding: 8px 16px;
+  border-radius: 10px;
+}
+
+entry {
+  font-size: 15px;
+  padding: 8px 12px;
+  border-radius: 10px;
+}
+
+menubar,
+menu,
+menuitem {
+  font-size: 15px;
+}
+
+button {
+  font-size: 13px;
+  min-height: 28px;
+  min-width: 28px;
+}
+
+frame {
+  border: 1px solid alpha(@fg_color, 0.08);
+  border-radius: 12px;
+  background-color: mix(@base_color, @fg_color, 0.03);
+}
+
+frame > label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+toolbar {
+  padding: 6px 8px;
+}
+
+scrollbar slider {
+  min-width: 8px;
+  min-height: 8px;
+}
+
+
+scale trough {
+  min-height: 6px;
+  border-radius: 999px;
+  background-color: alpha(@fg_color, 0.14);
+}
+
+scale highlight {
+  background-color: @purple;
+  border-radius: 999px;
+}
+
+scale slider {
+  min-width: 16px;
+  min-height: 16px;
+  border-radius: 999px;
+  background-color: @purple;
+}
