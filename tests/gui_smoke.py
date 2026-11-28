@@ -1,4 +1,4 @@
-"""Run with xvfb-run -a env GTK_A11Y=none GSK_RENDERER=cairo python3 tests/gui_smoke.py."""
+"""Run with xvfb-run -a -s '-screen 0 2560x1600x24' env GTK_A11Y=none GSK_RENDERER=cairo python3 tests/gui_smoke.py."""
 import os
 from pathlib import Path
 import runpy
@@ -16,7 +16,9 @@ from anime_wall_ui import Gallery, Gio, GLib, Gtk, install_style
 
 def check_gallery(folder):
     image = folder / "preview.img"
+    portrait = folder / "portrait.img"
     Image.new("RGB", (320, 200), "#8858b1").save(image, format="PNG")
+    Image.new("RGB", (160, 480), "#6588b1").save(portrait, format="PNG")
     api = SimpleNamespace(**runpy.run_path(str(ROOT / "bin" / "anime-wall")))
 
     def search(query, *_args, **_kwargs):
@@ -24,11 +26,12 @@ def check_gallery(folder):
             time.sleep(0.3)
         else:
             time.sleep(0.02)
-        return [api.Post(query.provider, 1 if query.tags == "old" else 2,
-                         "https://example.invalid/image.png", "https://example.invalid/preview",
-                         1920, 1080, 100, "s", "landscape")]
+        ids = (1,) if query.tags == "old" else range(2, 10)
+        return [api.Post(query.provider, i, "https://example.invalid/image.png",
+                         "https://example.invalid/preview", 1920, 1080, 100, "s", "landscape")
+                for i in ids]
 
-    api.preview_path = lambda _post: image
+    api.preview_path = lambda post: portrait if post.id % 2 else image
     api.fetch_posts = search
     api.cached_raw_count = lambda _: 24
     api.fetch_tag_suggestions = lambda *_: [("landscape", 8)]
@@ -47,6 +50,7 @@ def check_gallery(folder):
         config = folder / "config.ini"
         window = Gallery(application, api, api.Settings(download_dir=folder / "vault"),
                          api.load_config(config), {}, config)
+        window.set_default_size(2460, 1480)  # Typical tiled size on a 2560×1600 display.
         window.present()
         window.entry.set_text("old")
         window.search()
@@ -58,6 +62,18 @@ def check_gallery(folder):
             try:
                 assert window.post and window.post.id == 2, "stale results replaced the newest search"
                 assert window.large.get_paintable(), "preview did not reach the inspector"
+                tile = window.grid.get_first_child()
+                rows = set()
+                while tile:
+                    frame = tile.get_child().get_first_child()
+                    picture = frame.get_child().get_first_child()
+                    caption = frame.get_next_sibling()
+                    assert picture.get_paintable(), "tile preview did not load"
+                    assert tile.get_height() <= picture.get_height() + caption.get_height() + 32, \
+                        "a portrait preview stretched other cards in its row"
+                    rows.add(tile.compute_bounds(window.grid)[1].origin.y)
+                    tile = tile.get_next_sibling()
+                assert len(rows) > 1, "the fixture must show more than one row"
                 assert window.next.get_sensitive(), "next page is unavailable"
                 popup = window.tag_menu.get_popover()
                 assert popup and "landscape" in popup.get_child().get_last_child().get_label(), "no tag hint"

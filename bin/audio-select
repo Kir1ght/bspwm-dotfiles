@@ -60,7 +60,7 @@ DESCRIPTIONS=$(echo "$MAP" | awk -F ' \\| ' '{print $1}')
 DEFAULT_INDEX=$(echo "$MAP" | awk -F ' \\| ' -v cur="$CURRENT_SINK" '$2 == cur {print NR-1}')
 [ -z "$DEFAULT_INDEX" ] && DEFAULT_INDEX=0
 
-SELECTED_DESC=$(echo "$DESCRIPTIONS" | rofi -dmenu -i -selected-row "$DEFAULT_INDEX" -p "Audio Output" -theme-str 'window {width: 450px;}')
+SELECTED_DESC=$(echo "$DESCRIPTIONS" | rofi -dmenu -i -selected-row "$DEFAULT_INDEX" -p "Audio Output")
 
 if [ -n "$SELECTED_DESC" ]; then
     SINK_NAME=$(echo "$MAP" | awk -F ' \\| ' -v desc="$SELECTED_DESC" '$1 == desc {print $2; exit}')

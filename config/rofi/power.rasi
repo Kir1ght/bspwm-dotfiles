@@ -1,0 +1,23 @@
+@import "shared.rasi"
+
+window { width: calc(94% min 72ch); }
+mainbox { children: [ listview ]; }
+
+listview {
+    columns: 5;
+    lines: 1;
+    spacing: 0.45em;
+    flow: horizontal;
+    fixed-columns: true;
+}
+
+element {
+    children: [ element-text ];
+    padding: 0.75em 0.35em;
+    background-color: @bg-col-light;
+    border: 1px;
+    border-color: transparent;
+}
+
+element selected { border-color: @blue; }
+element-text { horizontal-align: 0.5; }

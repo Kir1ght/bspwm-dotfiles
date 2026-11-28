@@ -31,14 +31,18 @@
     done
     for destination in "$HOME/bin" "$HOME/.local/bin"; do
         put bin/anime_wall_ui.py "$destination/anime_wall_ui.py" 644
+        put bin/wallpaper_rofi.py "$destination/wallpaper_rofi.py" 644
     done
     for file in bspwm/{bspwmrc,dual_monitors.sh} polybar/launch.sh theme/apply.py; do
         put "config/$file" "$HOME/.config/$file" 755
     done
     for file in bspwm/picom_configurations/1.conf polybar/{config,modules}.ini \
-        rofi/config.rasi sxhkd/sxhkdrc; do
+        rofi/{config,shared,wallpaper,wallpaper-online,power,network,hotkeys,prompt,catppuccin,dracula}.rasi sxhkd/sxhkdrc; do
         put "config/$file" "$HOME/.config/$file" 644
     done
+    if [[ ! -f "$HOME/.config/rofi/theme.rasi" ]]; then
+        put config/rofi/theme.rasi "$HOME/.config/rofi/theme.rasi" 644
+    fi
     put config/anime-wall/anime-wall.desktop \
         "$HOME/.local/share/applications/anime-wall.desktop" 644
     printf 'Резервные копии: %s\n' "$backup"

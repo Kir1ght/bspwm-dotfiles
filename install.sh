@@ -41,7 +41,7 @@ Options:
   --no-gpu           Do not configure NVIDIA runtime power management
   --no-firefox       Do not install firefox/user.js + firefox/chrome
   --no-update        Do not run "pacman -Syu" before installing packages
-  --with-whisper     Download whisper.cpp models (small + large-v3-turbo)
+  --with-whisper     Set up faster-whisper (CPU + CUDA) and download models
   --with-apps        Install the optional desktop applications
   --with-extra       Install optional AUR tools/themes (ly, Dracula icons)
   --yes              Assume "yes" (currently only affects informational prompts)
@@ -168,8 +168,8 @@ PACMAN_CORE=(
     gtk3 gtk4 papirus-icon-theme lxappearance
     # browser
     firefox
-    # whisper.cpp + audio conversion
-    whisper-cpp sox ffmpeg
+    # Whisper dictation environment and audio capture
+    uv ffmpeg
 )
 
 PACMAN_APPS=(
@@ -630,19 +630,9 @@ install_firefox() {
 # Whisper models (optional)
 # -----------------------------------------------------------------------------
 install_whisper_models() {
-    log "Downloading whisper.cpp models (this is ~1 GB)..."
-    local dir="$HOME/.local/share/whisper"
-    mkdir -p "$dir"
-    local model
-    for model in ggml-small.bin ggml-large-v3-turbo-q5_0.bin; do
-        if [[ -f "$dir/$model" ]]; then
-            ok "Already present: $model"
-        else
-            curl -L --fail --progress-bar -o "$dir/$model" \
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$model"
-        fi
-    done
-    ok "Whisper models installed in $dir"
+    log "Setting up faster-whisper and downloading models..."
+    bash "$REPO_DIR/bin/whisper-setup"
+    ok "Whisper dictation is ready"
 }
 
 # -----------------------------------------------------------------------------
@@ -712,7 +702,7 @@ Next steps:
   6. Make fish default:     chsh -s /usr/bin/fish
   7. Enable MPD user unit:  systemctl --user enable --now mpd
   8. Display manager:       the author uses ly@tty2; otherwise startx reads ~/.xinitrc
-  9. Whisper models:        ./install.sh --with-whisper
+  9. Whisper dictation:     ./bin/whisper-setup
  10. Firefox:               close and reopen it; user.js/chrome apply on startup.
  11. Touchpad gestures:     touchegg client starts with bspwm; check the daemon:
                             systemctl status touchegg.service
@@ -726,7 +716,7 @@ if ((DO_GPU)); then
 NVIDIA notes:
   - The AMD iGPU is the primary display adapter; the NVIDIA dGPU is runtime-suspended.
   - Run applications on the dGPU with: prime-run <command>
-  - CUDA/whisper scripts set CUDA_VISIBLE_DEVICES="" on purpose so they do not wake the dGPU.
+  - Super+D uses CUDA for Whisper; Super+Shift+D masks CUDA and uses only the CPU.
   - A reboot is recommended after the first run (udev/modprobe/initramfs changes).
 EOF
 fi

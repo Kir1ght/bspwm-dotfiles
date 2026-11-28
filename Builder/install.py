@@ -58,7 +58,7 @@ def main() -> int:
             flags.append("--no-gpu")
         if not ask("Install Firefox user.js + chrome?", True):
             flags.append("--no-firefox")
-        if ask("Download whisper.cpp models (~1 GB)?", False):
+        if ask("Set up faster-whisper and download CPU + CUDA models?", False):
             flags.append("--with-whisper")
         if ask("Install optional desktop applications?", False):
             flags.append("--with-apps")

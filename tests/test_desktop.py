@@ -1,6 +1,7 @@
 """Offline tests: no real wallpaper, audio service or X session is changed."""
 import importlib.machinery
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
@@ -27,9 +29,16 @@ def load(name, path):
     return module
 
 
+sys.path.insert(0, str(ROOT / "bin"))
 wall = load("anime_wall", "bin/anime-wall")
 hid = load("vxe_battery", "bin/vxe-battery")
 theme = load("wallpaper_theme", "config/theme/apply.py")
+idle = load("idle_lock", "bin/idle-lock")
+picker = load("wallpaper_picker", "bin/select-wallpaper")
+try:
+    wall_ui = load("anime_wall_gtk", "bin/anime_wall_ui.py")
+except (ImportError, ValueError):
+    wall_ui = None
 
 
 class HTTPFixture(BaseHTTPRequestHandler):
@@ -132,6 +141,35 @@ class WallpaperNetwork(unittest.TestCase):
             posts = wall.fetch_posts(settings, wall.load_config(), use_cache=False, quiet=True)
         self.assertEqual([post.id for post in posts], [1])
 
+    def test_rofi_hides_invalid_previews_and_keeps_the_original_post(self):
+        posts = [wall.normalize({"id": i, "file_url": "/image.png"},
+                                "danbooru", self.url) for i in range(1, 4)]
+        empty, corrupt, valid = [wall.preview_path(post) for post in posts]
+        empty.touch()
+        corrupt.write_bytes(b"\x89PNG\r\n\x1a\nbroken")
+        valid.write_bytes((self.path / "image.png").read_bytes())
+        previews = {post.id: path for post, path in zip(posts, (empty, corrupt, valid))}
+        payload, visible = wall.build_entries(posts, previews, self.path / "downloads")
+        self.assertEqual(visible, [posts[-1]])
+        self.assertEqual(payload.split(b"\0icon\x1f", 1)[1], os.fsencode(valid) + b"\n")
+
+        settings = wall.Settings(provider="danbooru", download_dir=self.path / "downloads")
+        with patch.object(wall, "fetch_posts", return_value=posts), \
+             patch.object(wall, "fetch_previews", return_value=previews), \
+             patch.object(wall, "run_grid", side_effect=[("save", 0), ("quit", None)]) as grid, \
+             patch.object(wall, "spawn_download") as save, patch.object(wall.time, "sleep"):
+            self.assertEqual(wall.results_loop(settings, wall.load_config(), {}), "quit")
+            save.assert_called_once_with(posts[-1], settings, False)
+            self.assertEqual(grid.call_args.args[2], 1)
+            self.assertEqual(grid.call_args.kwargs["pending"], 2)
+
+    def test_preview_download_rejects_broken_data_and_publishes_good_data(self):
+        bad, good = self.post("/bad.png"), self.post("/image.png")
+        self.assertIsNone(wall.download_preview(bad))
+        self.assertFalse(wall.preview_path(bad).exists())
+        self.assertTrue(wall.valid_preview(wall.download_preview(good)))
+        self.assertFalse(list(wall.preview_path(bad).parent.glob("*.tmp")))
+
     def test_older_download_does_not_replace_newer_selection(self):
         post = self.post("/image.png")
         (wall.cache_dir() / "apply.latest").write_text("new")
@@ -150,7 +188,8 @@ class Scripts(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.env = dict(os.environ, HOME=str(self.home), DISPLAY=":90",
-                        XDG_RUNTIME_DIR=str(self.home), PATH=f"{self.bin}:{os.environ['PATH']}")
+                        XDG_RUNTIME_DIR=str(self.home), XDG_CACHE_HOME=str(self.home / ".cache"),
+                        PATH=f"{self.bin}:{os.environ['PATH']}")
 
     def stub(self, name, script):
         stub = self.bin / name
@@ -160,6 +199,182 @@ class Scripts(unittest.TestCase):
     def run_script(self, name, *args):
         return subprocess.run([str(ROOT / "bin" / name), *args], env=self.env,
                               capture_output=True, text=True, timeout=8)
+
+    def test_wallpaper_grid_caps_rows_for_few_results(self):
+        self.assertIs(wall.grid_args, picker.grid_args)
+        for count, regular, short in ((1, 1, 1), (4, 1, 1), (5, 2, 2), (12, 3, 2), (30, 3, 2)):
+            with self.subTest(count=count):
+                self.assertEqual(wall.grid_args(count),
+                                 ["-theme", "wallpaper.rasi", "-theme-str",
+                                  f"* {{ grid-rows: {regular}; grid-short-rows: {short}; }}"])
+                self.assertEqual(wall.grid_args(count, online=True),
+                                 ["-theme", "wallpaper-online.rasi", "-theme-str",
+                                  f"* {{ grid-rows: {regular}; grid-short-rows: {short}; }}"])
+
+    def test_rofi_glass_token_uses_the_current_wallpaper_palette(self):
+        palette = theme.build_palette(110, 0.4)
+        rgb = tuple(int(palette["bg"][i:i + 2], 16) for i in (1, 3, 5))
+        with patch.object(theme, "CFG", self.home):
+            theme.write_rofi(palette)
+        stylesheet = (self.home / "rofi/theme.rasi").read_text()
+        self.assertIn(f"rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, 90%)", stylesheet)
+        self.assertIn(palette["accent"], stylesheet)
+
+    def setup_picker(self):
+        desktop = self.home / "Images/Wallpaper_desktop"
+        lockscreen = self.home / "Images/Wallpaper_lockscreen"
+        desktop.mkdir(parents=True)
+        lockscreen.mkdir()
+        cache = self.home / ".cache/select-wallpaper"
+        thumbs = cache / "thumbs"
+        thumbs.mkdir(parents=True)
+        paths = patch.multiple(
+            picker, LIBRARY_DIRS={"desktop": desktop, "lockscreen": lockscreen},
+            CURRENT_LINKS={"desktop": self.home / ".current_wallpaper",
+                           "lockscreen": self.home / ".current_lockscreen"},
+            CACHE_ROOT=cache, THUMB_DIR=thumbs, GC_MARKER=cache / "last-gc",
+            LIBRARY_LOCK=self.home / ".cache/theme/wallpaper-import.lock",
+        )
+        paths.start()
+        self.addCleanup(paths.stop)
+        return desktop, lockscreen
+
+    def test_picker_refuses_both_active_targets(self):
+        desktop, lockscreen = self.setup_picker()
+        for mode, folder in (("desktop", desktop), ("lockscreen", lockscreen)):
+            active = folder / "live.png"
+            active.touch()
+            picker.CURRENT_LINKS[mode].symlink_to(active)
+            with self.assertRaisesRegex(OSError, "активные"):
+                picker.archive_image(active, active.lstat())
+            self.assertTrue(active.is_file())
+
+    def test_archive_uses_the_selected_files_library_and_cleans_its_cache(self):
+        desktop, lockscreen = self.setup_picker()
+        source = desktop / "art.png"
+        source.write_bytes(b"desktop")
+        (lockscreen / source.name).write_bytes(b"lockscreen")
+        rows, _ = picker.find_images(lockscreen, desktop)
+        key = picker.thumbnail_path(source)
+        key.touch()
+        key.with_suffix(".json").touch()
+        moved = picker.archive_image(rows[1], source.lstat())
+        self.assertTrue(moved.is_relative_to(desktop / ".archive"))
+        self.assertEqual(moved.read_bytes(), b"desktop")
+        self.assertFalse(source.exists())
+        self.assertFalse(key.exists())
+        self.assertFalse(key.with_suffix(".json").exists())
+        self.assertEqual((lockscreen / source.name).read_bytes(), b"lockscreen")
+
+    def test_picker_gc_is_bounded_and_preserves_current_keys(self):
+        self.setup_picker()
+        old = time.time() - picker.STALE_SECONDS - 60
+        kept = "a" * 20
+        current = picker.THUMB_DIR / f"{kept}.jpg"
+        current.touch()
+        os.utime(current, (old, old))
+        for index in range(40):
+            stale = picker.THUMB_DIR / f"{index:020x}.jpg"
+            stale.touch()
+            os.utime(stale, (old, old))
+        picker.collect_old_previews({current.name})
+        self.assertTrue(current.exists())
+        self.assertEqual(len(list(picker.THUMB_DIR.glob("*.jpg"))), 9)
+        self.assertFalse(picker.gc_due())
+
+    def test_picker_exif_filter_and_separate_preferences(self):
+        desktop, _ = self.setup_picker()
+        landscape = desktop / "fits.png"
+        small = desktop / "fullhd.png"
+        portrait = desktop / "portrait.jpg"
+        Image.new("RGB", (2560, 1600)).save(landscape)
+        Image.new("RGB", (1920, 1080)).save(small)
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (2560, 1600)).save(portrait, exif=exif)
+        for path in (landscape, small, portrait):
+            picker.cache_dimensions(path, picker.thumbnail_path(path))
+        with patch.object(picker, "start_warmer"):
+            _, labels, _, _ = picker.load_mode("desktop", False)
+            self.assertIn("1600×2560 · портрет", labels[portrait])
+            rows, _, _, _ = picker.load_mode("desktop", True)
+            self.assertEqual(rows, [landscape])
+        self.assertFalse(picker.fits_screen((4096, 1200)))  # Excessive crop.
+        picker.save_fit_options({"desktop": True, "lockscreen": False})
+        self.assertEqual(picker.fit_options(), {"desktop": True, "lockscreen": False})
+
+    def test_picker_cold_cache_opens_without_decoding_and_worker_lock_is_shared(self):
+        desktop, _ = self.setup_picker()
+        art = desktop / "cold.png"
+        art.touch()
+        fd = []
+
+        def spawn(_argv, *, pass_fds, **_kwargs):
+            fd.append(os.dup(pass_fds[0]))
+
+        try:
+            with patch.object(picker.subprocess, "Popen", side_effect=spawn) as launch, \
+                 patch.object(picker, "build_thumbnail", side_effect=AssertionError("blocking render")):
+                rows, labels, thumbs, _ = picker.load_mode("desktop", False)
+                self.assertEqual(rows, [art])
+                self.assertIn("размер неизвестен", labels[art])
+                self.assertFalse(thumbs)
+                self.assertFalse(picker.start_warmer("lockscreen"))
+                self.assertEqual(launch.call_count, 1)
+                os.close(fd.pop())
+                self.assertTrue(picker.start_warmer("lockscreen"))
+        finally:
+            for handle in fd:
+                os.close(handle)
+
+    def test_random_lockpaper_waits_for_archives_library_lock(self):
+        _, lockscreen = self.setup_picker()
+        source = lockscreen / "queued.png"
+        Image.new("RGB", (80, 80)).save(source)
+        self.stub("xrandr", "echo 'Screen 0: minimum 1 x 1, current 120 x 80'\n")
+        with picker.library_lock(0):
+            command = [str(ROOT / "bin/random_wallpaper"), "--lockscreen", "--set", str(source)]
+            worker = subprocess.Popen(command, env=self.env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.wait(timeout=0.2)
+            self.assertFalse(picker.CURRENT_LINKS["lockscreen"].exists())
+        self.assertEqual(worker.wait(timeout=4), 0)
+        self.assertEqual(picker.CURRENT_LINKS["lockscreen"].resolve(), source)
+
+    @unittest.skipIf(wall_ui is None, "requires GTK4 bindings")
+    def test_gtk_retries_a_corrupt_preview_once(self):
+        broken = self.home / "cached.png"
+        broken.write_bytes(b"\x89PNG\r\n\x1a\nbroken")
+        fixed = self.home / "fresh.png"
+        Image.new("RGB", (100, 80)).save(fixed)
+        with patch.object(wall, "preview_path", return_value=broken), \
+             patch.object(wall, "download_preview", return_value=fixed) as fetch:
+            frontend = SimpleNamespace(api=wall)
+            self.assertIsNotNone(wall_ui.Gallery.preview_texture(frontend, "post"))
+            fetch.assert_called_once_with("post", refresh=True)
+            fetch.reset_mock()
+            fetch.return_value = broken
+            self.assertIsNone(wall_ui.Gallery.preview_texture(frontend, "post"))
+            fetch.assert_called_once_with("post", refresh=True)
+
+    def test_anime_wall_checks_actual_dimensions_before_applying(self):
+        source = self.home / "real.png"
+        Image.new("RGB", (1920, 1080)).save(source)
+        post = wall.Post("yandere", 12, "", "", 2560, 1600, 1, "s", "")
+        keys = {"post": wall.asdict(post), "download_dir": str(self.home),
+                "apply": "latest", "report_status": True}
+        self.assertIsNone(wall.desktop_fit(0, 0))
+        self.assertIs(wall.desktop_fit(post.width, post.height), True)
+        with patch.dict(os.environ, XDG_CACHE_HOME=str(self.home / "cache")), \
+             patch.object(wall, "download", return_value=source), patch.object(wall, "notify"), \
+             patch.object(wall, "apply_wallpaper") as apply:
+            (wall.cache_dir() / "apply.latest").write_text("latest")
+            self.assertEqual(wall.download_one(json.dumps(keys)), 4)
+            apply.assert_not_called()
+            Image.new("RGB", (2560, 1600)).save(source)
+            self.assertEqual(wall.download_one(json.dumps(keys)), 0)
+            apply.assert_called_once_with(source)
 
     def test_fd_sanitizer(self):
         read, write = os.pipe()
@@ -201,14 +416,158 @@ echo "$saver $cycle $dpms $standby $suspend $off" >"$HOME/x-state"
         self.assertEqual(self.run_script("caffeine.sh", "--off").returncode, 0)
         self.assertEqual(state.read_text(), "300 20 Enabled 600 900 1200\n")
         self.assertNotEqual(self.run_script("caffeine.sh", "--active").returncode, 0)
+        state.write_text("0 20 Enabled 600 900 1200\n")
+        self.assertEqual(self.run_script("caffeine.sh", "--on").returncode, 0)
+        self.assertEqual(self.run_script("caffeine.sh", "--idle-policy").returncode, 0)
+        self.assertEqual(state.read_text(), "0 20 Disabled 0 0 0\n")
+        self.assertEqual(self.run_script("caffeine.sh", "--off").returncode, 0)
+        self.assertEqual(state.read_text(), "300 20 Enabled 600 900 1200\n")
 
-    def test_quit_not_sent_to_unresponsive_wm(self):
+    def test_suspend_requires_sleep_inhibitor_on_the_same_display(self):
+        inhibitors = [{"uid": os.getuid(), "pid": 1234, "comm": "xss-lock",
+                       "mode": "delay", "what": "sleep"}]
+        proc = {"environ": b"DISPLAY=:90\0XDG_SESSION_ID=c1\0",
+                "cmdline": b"xss-lock\0--transfer-sleep-lock\0--\0/bin/screen-lock\0"}
+        with patch.dict(os.environ, XDG_SESSION_ID="c1"), \
+             patch.object(idle.subprocess, "check_output",
+                          side_effect=lambda *_a, **_kw: json.dumps(inhibitors).encode()), \
+             patch.object(idle.Path, "read_bytes", lambda path: proc[path.name]):
+            self.assertTrue(idle.ready(":90"))
+            self.assertFalse(idle.ready(":91"))
+            proc["cmdline"] = b"xss-lock\0--\0/bin/screen-lock\0"
+            self.assertFalse(idle.ready(":90"))
+            proc["cmdline"] = b"xss-lock\0--transfer-sleep-lock\0--\0/bin/screen-lock\0"
+            inhibitors[0]["mode"] = "block"
+            self.assertFalse(idle.ready(":90"))
+        with patch.object(idle.subprocess, "check_output", return_value=b"[]"):
+            self.assertFalse(idle.ready(":90"))
+
+    def test_powermenu_logout_and_suspend_do_not_spawn_a_locker(self):
+        menu = self.bin / "powermenu"
+        menu.write_bytes((ROOT / "bin/powermenu").read_bytes())
+        menu.chmod(0o755)
+        self.stub("rofi", 'cat >/dev/null\nprintf "%s\\n" "$CHOICE"\n')
+        self.stub("notify-send", "exit 0\n")
+        self.stub("idle-lock", '[ "${READY:-}" = yes ]\n')
+        for command in ("screen-wake", "bspwmctl", "systemctl", "screen-lock", "pkill"):
+            self.stub(command, f'printf "%s\\n" "{command} $*" >>"$HOME/commands"\n')
+        calls = self.home / "commands"
+
+        def power(choice, ready=""):
+            return subprocess.run([str(menu)], env=dict(self.env, CHOICE=choice, READY=ready),
+                                  capture_output=True, text=True, timeout=4)
+
+        self.assertNotEqual(power("2").returncode, 0)
+        self.assertFalse(calls.exists())
+        self.assertEqual(power("2", "yes").returncode, 0)
+        self.assertEqual(power("1").returncode, 0)
+        self.assertEqual(calls.read_text().splitlines(),
+                         ["systemctl suspend", "screen-wake ", "bspwmctl quit"])
+
+    def test_powermenu_reports_missing_logout_helper_without_waking_screen(self):
+        menu = self.bin / "powermenu"
+        menu.write_bytes((ROOT / "bin/powermenu").read_bytes())
+        menu.chmod(0o755)
+        self.stub("rofi", "echo 1\n")
+        self.stub("notify-send", "exit 0\n")
+        self.stub("screen-wake", 'touch "$HOME/woke"\n')
+
+        result = subprocess.run([str(menu)], env=self.env, capture_output=True, text=True, timeout=4)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{self.bin}/bspwmctl is missing or not executable", result.stderr)
+        self.assertFalse((self.home / "woke").exists())
+
+    def test_powermenu_reports_bspwm_error_or_timeout(self):
+        menu = self.bin / "powermenu"
+        menu.write_bytes((ROOT / "bin/powermenu").read_bytes())
+        menu.chmod(0o755)
+        self.stub("rofi", "echo 1\n")
+        self.stub("notify-send", "exit 0\n")
+        self.stub("screen-wake", "exit 0\n")
+
+        for helper, message in (
+            ("echo 'WM did not answer' >&2\nexit 1\n", "WM did not answer"),
+            ("exit 124\n", "Timed out waiting for bspwm to quit"),
+        ):
+            with self.subTest(message=message):
+                self.stub("bspwmctl", helper)
+                result = subprocess.run([str(menu)], env=self.env, capture_output=True,
+                                        text=True, timeout=4)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+
+    def test_lockscreen_prerender_invalidation_and_fd_handoff(self):
+        self.stub("xrandr", """
+printf 'Screen 0: minimum 1 x 1, current %s x 80, maximum 10000 x 10000\\n' "${WIDTH:-120}"
+""")
+        self.stub("i3lock", """
+test -e "/proc/$$/fd/$XSS_SLEEP_LOCK_FD" || exit 9
+printf '%s\\n' "$@" >"$HOME/lock-args"
+""")
+        library = self.home / "Images" / "Wallpaper_lockscreen"
+        library.mkdir(parents=True)
+        art = library / "source.webp"
+        Image.new("RGB", (50, 25), "#ff0000").save(art)
+        for fmt, suffix in (("PNG", "png"), ("JPEG", "jpg")):
+            Image.new("RGB", (50, 25), "#00ff00").save(library / f"sample.{suffix}", format=fmt)
+        short = self.home / ".current_lockscreen"
+        short.symlink_to(art)
+        args_path = self.home / "lock-args"
+        read, write = os.pipe()
+
+        def lock(width):
+            return subprocess.run(
+                [str(ROOT / "bin/screen-lock")], pass_fds=(read,),
+                env=dict(self.env, WIDTH=str(width), XSS_SLEEP_LOCK_FD=str(read)),
+                capture_output=True, text=True, timeout=4,
+            )
+
+        try:
+            result = lock(120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("--image=", args_path.read_text())
+            self.assertFalse((self.home / ".cache/lockscreen").exists())
+            result = self.run_script("random_wallpaper", "--lockscreen", "--set", str(art))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(list((self.home / ".cache/lockscreen").glob("*.png"))), 1)
+            result = self.run_script("random_wallpaper", "--lockscreen", "--cache-all")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(list((self.home / ".cache/lockscreen").glob("*.png"))), 3)
+            result = self.run_script("lockscreen-render", "lookup", str(short))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cache = result.stdout.strip()
+            with Image.open(cache) as image:
+                self.assertEqual((image.format, image.size), ("PNG", (120, 80)))
+                self.assertLess(image.getpixel((60, 40))[0], 200)
+            self.assertEqual(lock(120).returncode, 0)
+            self.assertIn(f"--image={cache}", args_path.read_text())
+            self.assertIn("--keylayout=0", args_path.read_text())
+            self.assertEqual(lock(160).returncode, 0)
+            self.assertNotIn("--image=", args_path.read_text())
+            stat = art.stat()
+            os.utime(art, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+            self.assertEqual(lock(120).returncode, 0)
+            self.assertNotIn("--image=", args_path.read_text())
+            self.stub("xrandr", "exec sleep 5\n")
+            start = time.monotonic()
+            self.assertEqual(lock(120).returncode, 0)
+            self.assertLess(time.monotonic() - start, 2)
+            self.assertNotIn("--image=", args_path.read_text())
+        finally:
+            os.close(read)
+            os.close(write)
+
+    def test_quit_and_restart_not_sent_to_unresponsive_wm(self):
         self.stub("bspc", '''printf '%s\\n' "$*" >>"$HOME/bspc-log"
-[ "$1" != query ] || exec sleep 10
-''')
-        result = self.run_script("bspwmctl", "wm", "-r")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.home / "bspc-log").read_text(), "query -M\n")
+ [ "$1" != query ] || exec sleep 10
+ ''')
+        for command in (("quit",), ("wm", "-r")):
+            with self.subTest(command=command):
+                log = self.home / "bspc-log"
+                log.write_text("")
+                result = self.run_script("bspwmctl", *command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(log.read_text(), "query -M\n")
 
     def test_wallpaper_reports_feh_failure_and_escapes_filenames(self):
         images = self.home / "Images/Wallpaper_desktop"

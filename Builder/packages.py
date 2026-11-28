@@ -45,8 +45,8 @@ PACMAN_CORE = [
     "gtk3", "gtk4", "python-gobject", "papirus-icon-theme", "lxappearance",
     # browser
     "firefox",
-    # whisper.cpp + audio conversion
-    "whisper-cpp", "sox", "ffmpeg",
+    # Whisper dictation environment and audio capture
+    "uv", "ffmpeg",
 ]
 
 PACMAN_APPS = [

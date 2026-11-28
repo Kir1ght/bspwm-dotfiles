@@ -116,13 +116,13 @@ ctrl + alt + r
 super + ctrl + s
     maim | swappy -f -
 
-# Whisper: Quick voice typing into active window
+# Whisper: CUDA dictation, with CPU fallback
 super + d
-    ~/bin/whisper-type
+    ~/bin/whisper-type --gpu --restore-clipboard
 
-# Whisper: Long session listener (Transcribes to ~/Audio/Recordings)
+# Whisper: CPU-only dictation, without probing CUDA
 super + shift + d
-    ~/bin/whisper-listen
+    ~/bin/whisper-type --cpu --restore-clipboard
 
 # =============================================================================
 # 4. HARDWARE, AUDIO & MEDIA (ALL AUDIO CLUSTERED ON 'A')

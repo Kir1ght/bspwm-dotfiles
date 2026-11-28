@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Start xss-lock once per X display and check its logind sleep inhibitor."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def ready(display: str) -> bool:
+    try:
+        inhibitors = json.loads(subprocess.check_output(
+            ["systemd-inhibit", "--list", "--json=short", "--no-pager"],
+            timeout=1.5, stderr=subprocess.DEVNULL,
+        ))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    if not isinstance(inhibitors, list):
+        return False
+    session = os.environ.get("XDG_SESSION_ID")
+    for item in inhibitors:
+        if not isinstance(item, dict) or (
+            item.get("uid") != os.getuid() or item.get("comm") != "xss-lock"
+            or item.get("mode") != "delay" or "sleep" not in str(item.get("what")).split(":")
+        ):
+            continue
+        pid = item.get("pid")
+        if not isinstance(pid, int) or pid <= 0:
+            continue
+        try:
+            proc = Path("/proc") / str(pid)
+            env = (proc / "environ").read_bytes().split(b"\0")
+            args = (proc / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+        except OSError:
+            continue
+        # A different xss-lock instance (e.g. a manually started one without
+        # --transfer-sleep-lock) is not enough to approve Suspend.
+        if b"--transfer-sleep-lock" not in args or args[-2:-1] != [b"--"] or (
+            os.path.basename(args[-1]) != b"screen-lock"
+        ):
+            continue
+        if os.fsencode("DISPLAY=" + display) in env and (
+            not session or os.fsencode("XDG_SESSION_ID=" + session) in env
+        ):
+            return True
+    return False
+
+
+def main() -> int:
+    display = os.environ.get("DISPLAY")
+    if not display:
+        return 1
+    if sys.argv[1:] == ["--ready"]:
+        return 0 if ready(display) else 1
+    if sys.argv[1:] != ["--start"]:
+        print("usage: idle-lock --start|--ready", file=sys.stderr)
+        return 2
+
+    daemon = shutil.which("xss-lock")
+    if not daemon or not shutil.which("i3lock"):
+        # Caffeine still works when the optional auto-lock daemon is missing.
+        subprocess.run([str(HERE / "caffeine.sh"), "--restore"], check=False)
+        print("idle-lock: xss-lock and i3lock-color are required", file=sys.stderr)
+        return 1
+
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = re.sub(r"[^a-zA-Z0-9.-]", "_", display)
+    # Use --close so the daemon's children don't inherit the singleton lock.
+    # The locker command deliberately does NOT go through desktop-no-fds:
+    # i3lock-color closes XSS_SLEEP_LOCK_FD itself after the lock is ready.
+    os.execvp("flock", ["flock", "-n", "--close", str(runtime / f"idle-lock-{key}.lock"),
+                        str(Path(__file__).resolve()), "--locked-start"])
+    return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--locked-start"]:
+        # Set the default only after acquiring the singleton lock.
+        if subprocess.call([str(HERE / "caffeine.sh"), "--idle-policy"]):
+            print("idle-lock: could not configure the X11 idle timer", file=sys.stderr)
+            raise SystemExit(1)
+        session = os.environ.get("XDG_SESSION_ID")
+        args = ["xss-lock", "--transfer-sleep-lock"]
+        # xss-lock discovers the session from its PID if none is specified.
+        if session:
+            args.extend(("--session", session))
+        os.execvp("xss-lock", [*args, "--", str(HERE / "screen-lock")])
+    raise SystemExit(main())

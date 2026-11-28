@@ -248,7 +248,7 @@ pair_device() {
 
 forget_device() {
     local mac=$1 name=$2 answer
-    answer=$(printf 'No\nYes, forget %s\n' "$name" | rofi -dmenu -i -p "Forget $name?")
+    answer=$(printf 'No\nYes, forget %s\n' "$name" | rofi -theme network.rasi -dmenu -i -p "Forget $name?")
     [[ "$answer" == Yes* ]] || return 1
     if timeout 10 bluetoothctl remove "$mac" >/dev/null 2>&1; then
         notify "Forgotten: $name"
@@ -319,7 +319,7 @@ codec_menu() {
     fi
 
     opts+=("$BACK")
-    choice=$(printf '%s\n' "${opts[@]}" | rofi -dmenu -i -p "Codec: $name")
+    choice=$(printf '%s\n' "${opts[@]}" | rofi -theme network.rasi -dmenu -i -p "Codec: $name")
     case "$choice" in
         "" | "$BACK") return ;;
     esac
@@ -370,7 +370,7 @@ device_menu() {
         [ "$state" != available ] && opts+=("Forget device")
         opts+=("$BACK")
 
-        choice=$(printf '%s\n' "${opts[@]}" | rofi -dmenu -i -p "$name")
+        choice=$(printf '%s\n' "${opts[@]}" | rofi -theme network.rasi -dmenu -i -p "$name")
         case "$choice" in
             "" | "$BACK") return ;;
             Connect) connect_device "$mac" "$name" ;;
@@ -403,7 +403,7 @@ main_menu() {
         fi
         opts+=("$EXIT")
 
-        choice=$(printf '%s\n' "${opts[@]}" | rofi -dmenu -i -p "Bluetooth" -selected-row 0)
+        choice=$(printf '%s\n' "${opts[@]}" | rofi -theme network.rasi -dmenu -i -p "Bluetooth" -selected-row 0)
         case "$choice" in
             "" | "$EXIT") exit 0 ;;
             "$DIVIDER") continue ;;

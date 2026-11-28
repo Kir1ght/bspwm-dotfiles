@@ -1,0 +1,4 @@
+@import "shared.rasi"
+
+window { width: calc(92% min 78ch); }
+listview { lines: 1; }

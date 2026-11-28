@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Prepare PNG backgrounds outside the lock path; lookups never decode."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+SHADE = 0.36  # Black overlay; part of the cache key.
+MAX_PIXELS = 16_777_216
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+
+
+def geometry(timeout: float) -> tuple[int, int] | None:
+    try:
+        output = subprocess.check_output(
+            ["xrandr", "--current"], text=True, env={**os.environ, "LC_ALL": "C"},
+            stderr=subprocess.DEVNULL, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"^Screen \d+:.*\bcurrent (\d+) x (\d+)", output, re.M)
+    if not match:
+        return None
+    width, height = map(int, match.groups())
+    return (width, height) if 0 < width * height <= MAX_PIXELS else None
+
+
+def cache_path(source: Path, size: tuple[int, int]) -> Path:
+    # A change to processing, source file or X framebuffer invalidates the PNG.
+    stat = source.stat()
+    key = hashlib.sha256(repr((1, str(source), stat.st_mtime_ns, stat.st_size,
+                               size, SHADE)).encode()).hexdigest()
+    root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return root / "lockscreen" / f"{key}.png"
+
+
+def cached_png(path: Path, size: tuple[int, int]) -> bool:
+    try:
+        with path.open("rb") as image:
+            header = image.read(24)
+        return (len(header) == 24 and header.startswith(PNG_MAGIC)
+                and struct.unpack(">II", header[16:24]) == size)
+    except OSError:
+        return False
+
+
+def render(source: Path, size: tuple[int, int]) -> None:
+    from PIL import Image, ImageOps
+
+    source = source.resolve(strict=True)
+    target = cache_path(source, size)
+    if cached_png(target, size):
+        return
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with Image.open(source) as image:
+            image.draft("RGB", size)
+            # Fit the whole X framebuffer: clones share the same image, and
+            # the locker doesn't have to scale it on a per-monitor basis.
+            frame = ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), size)
+    except Image.DecompressionBombError as exc:
+        raise ValueError("source image is too large") from exc
+    frame = Image.blend(frame, Image.new("RGB", size), SHADE)
+    with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".png", delete=False) as tmp:
+        temporary = Path(tmp.name)
+        try:
+            frame.save(tmp, format="PNG", compress_level=3)
+            tmp.close()
+            if cache_path(source, size) == target:
+                temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["lookup", "render", "render-all"])
+    parser.add_argument("path", type=Path)
+    args = parser.parse_args()
+    size = geometry(0.20 if args.action == "lookup" else 2)
+    if size is None:
+        return 1
+    if args.action == "lookup":
+        # No Pillow import, writes, locks or resampling on this path.
+        try:
+            target = cache_path(args.path.resolve(strict=True), size)
+        except (OSError, RuntimeError):
+            return 1
+        if cached_png(target, size):
+            print(target)
+            return 0
+        return 1
+    sources = [args.path]
+    if args.action == "render-all":
+        sources = sorted(p for p in args.path.iterdir() if
+                         p.suffix.lower() in EXTENSIONS and p.is_file())
+    failed = False
+    for source in sources:
+        try:
+            render(source, size)
+        except (OSError, ValueError, RuntimeError, ImportError) as exc:
+            print(f"lockscreen-render: {source}: {exc}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

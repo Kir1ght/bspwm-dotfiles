@@ -1,62 +1,47 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Called directly for manual Lock and by xss-lock for X11 idle / logind sleep.
+# Never run this process through desktop-no-fds: i3lock-color must receive
+# XSS_SLEEP_LOCK_FD and release it itself once the lock window is mapped.
 
-# https://github.com/Raymo111/i3lock-color
-
-# Single instance: a second invocation would STOP sxhkd again and then the
-# first one's EXIT trap would CONT it while the screen is still locked.
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/screen-lock.lock"
-flock -n 9 || exit 0
-
-fg=c0caf5
-wrong=db4b4b
-date=7aa2f7
-verify=7aa2f7
-
-# The current lock screen is an atomic symlink managed by select-wallpaper /
-# random_wallpaper. The explicit directory fallbacks keep the screen locked even
-# if the symlink is missing after an upgrade.
-lock_dir="$HOME/Images/Wallpaper_lockscreen"
+here=.
+[[ $0 != */* ]] || here=${0%/*}
 lock_link="$HOME/.current_lockscreen"
-lock_image=""
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/lockscreen"
 
-if [ -L "$lock_link" ] || [ -e "$lock_link" ]; then
-    candidate=$(readlink -f -- "$lock_link" 2>/dev/null || true)
-    [ -n "$candidate" ] && [ -f "$candidate" ] && lock_image="$candidate"
-fi
-if [ -z "$lock_image" ] && [ -d "$lock_dir" ]; then
-    while IFS= read -r -d '' candidate; do
-        lock_image="$candidate"
-        break
-    done < <(find "$lock_dir" -maxdepth 1 -type f \
-        \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) \
-        -print0 | sort -z)
-fi
-
-# sxhkd - глобальный хоткей-демон и не завязан на конкретное окно, поэтому его бинды
-# (например super+space) продолжают срабатывать поверх i3lock и меняют состояние
-# окна за экраном блокировки. Останавливаем sxhkd на время блокировки и гарантированно
-# возобновляем его после (даже если i3lock завершится аварийно), иначе экран
-# блокировки можно "свернуть" не вводя пароль.
-pkill -STOP sxhkd
-trap 'pkill -CONT sxhkd' EXIT
+lookup_background() (
+    # Avoid lending the sleep inhibitor to the cache lookup or xrandr.
+    # This is a subshell: the parent still passes the original FD to i3lock.
+    fd=${XSS_SLEEP_LOCK_FD:-}
+    if [[ $fd =~ ^[1-9][0-9]*$ ]] && [[ $fd -ge 3 ]]; then
+        exec {fd}<&-
+    fi
+    timeout -k 0.1 0.35 "$here/lockscreen-render" lookup "$lock_link"
+)
 
 lock_args=(
-    -n --force-clock -e --indicator --radius=20
-    --ring-width=40 --inside-color="$fg" --ring-color="$fg" --insidever-color="$verify"
-    --ringver-color="$verify" --insidewrong-color="$wrong" --ringwrong-color="$wrong"
-    --line-uses-inside --keyhl-color="$verify" --separator-color="$verify" --bshl-color="$verify"
-    --time-str="%H:%M" --time-size=140 --date-str="%a, %d %b" --date-size=45 --verif-text="Verifying Password..."
-    --wrong-text="Wrong Password!" --noinput-text="" --greeter-text="Type the password to Unlock" --ind-pos="650:760"
-    --time-font="Fira Code:style=Bold" --date-font="Fira Code" --verif-font="Fira Code" --greeter-font="Fira Code"
-    --wrong-font="Fira Code" --verif-size=23 --greeter-size=23 --wrong-size=23 --time-pos="650:540" --date-pos="650:600"
-    --greeter-pos="650:930" --wrong-pos="650:970" --verif-pos="650:805" --date-color="$date" --time-color="$date" --greeter-color="$fg"
-    --wrong-color="$wrong" --verif-color="$verify" --verif-pos="650:970" --pointer=default --refresh-rate=0 --pass-media-keys
-    --pass-volume-keys
+    --nofork --ignore-empty-password --force-clock --indicator
+    --color=131819 --radius=24 --ring-width=6
+    --inside-color=131819 --ring-color=c0caf5
+    --insidever-color=131819 --ringver-color=7aa2f7
+    --insidewrong-color=131819 --ringwrong-color=db4b4b
+    --line-uses-inside --keyhl-color=7aa2f7 --bshl-color=db4b4b
+    --time-str="%H:%M" --time-size=78 --time-color=c0caf5
+    --date-str="%a, %d %b" --date-size=28 --date-color=7aa2f7
+    --time-font="Fira Code" --date-font="Fira Code"
+    --verif-text="Verifying…" --wrong-text="Wrong password" --noinput-text=""
+    --verif-color=7aa2f7 --wrong-color=db4b4b --verif-size=23 --wrong-size=23
+    --greeter-text="Unlock with your password" --greeter-size=19 --greeter-color=c0caf5
+    --keylayout=0 --layout-size=21 --layout-color=c0caf5
+    # Integer ratios are independent of LC_NUMERIC (e.g. ru_RU.UTF-8).
+    --time-pos="x+w/2:y+h*34/100" --date-pos="x+w/2:y+h*41/100"
+    --ind-pos="x+w/2:y+h*54/100"
+    --verif-pos="x+w/2:y+h*64/100" --wrong-pos="x+w/2:y+h*64/100"
+    --layout-pos="x+w/2:y+h*72/100" --greeter-pos="x+w/2:y+h*80/100"
 )
-if [ -n "$lock_image" ]; then
-    lock_args+=(--fill -i "$lock_image")
-else
-    lock_args+=(--color=131819)
-fi
-i3lock "${lock_args[@]}"
 
+# No directory scan, image conversion or device polling on the lock path.
+if [[ -d $cache_dir && -f $lock_link ]] &&
+   image=$(lookup_background 2>/dev/null) && [[ -f $image ]]; then
+    lock_args+=(--image="$image")
+fi
+exec i3lock "${lock_args[@]}"

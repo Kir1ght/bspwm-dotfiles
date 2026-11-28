@@ -24,11 +24,13 @@ import argparse
 import configparser
 import concurrent.futures
 import fcntl
+import functools
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,8 @@ import urllib.parse
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from wallpaper_rofi import grid_args
 
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -53,8 +57,10 @@ PREVIEW_BUDGET = 2.5
 DOWNLOAD_TIMEOUT = 120
 API_CACHE_TTL = 300
 PREVIEW_CACHE_TTL = 60 * 60 * 24 * 30
+DESKTOP_SIZE = (2560, 1600)
 API_MAX_BYTES = 12 * 1024 * 1024
 PREVIEW_MAX_BYTES = 6 * 1024 * 1024
+PREVIEW_MAX_PIXELS = 16 * 1024 * 1024
 DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
 
 RATING_CHOICES = ("safe", "questionable", "explicit", "all")
@@ -389,8 +395,42 @@ class Post:
         return "unknown"
 
     def label(self) -> str:
-        size = f"{self.width}×{self.height}" if self.width and self.height else "?×?"
+        size = f"{self.width}×{self.height}" if self.width and self.height else "Size unknown"
         return f"{size}   ★{self.score}"
+
+
+def desktop_fit(width: int, height: int) -> bool | None:
+    """None means missing dimensions, not a pass against the fit criteria."""
+    if min(width, height) <= 0:
+        return None
+    target_w, target_h = DESKTOP_SIZE
+    scale = max(target_w / width, target_h / height)
+    kept = target_w * target_h / (width * height * scale**2)
+    return scale <= 1.25 and kept >= 0.72
+
+
+class WallpaperFitError(BooruError):
+    pass
+
+
+def require_wallpaper_fit(path: Path, settings: dict) -> None:
+    from PIL import Image
+    try:
+        with Image.open(path) as image:
+            width, height = image.size
+            if image.getexif().get(274) in (5, 6, 7, 8):
+                width, height = height, width
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise WallpaperFitError("cannot read the real image dimensions") from exc
+
+    aspect = ("square" if 0.95 <= width / height <= 1.05 else
+              "landscape" if width > height else "portrait")
+    orientation = settings.get("orientation", "any")
+    if (width < settings.get("min_width", 0) or height < settings.get("min_height", 0)
+            or (orientation != "any" and orientation != aspect)):
+        raise WallpaperFitError(f"{width}×{height} does not match the selected size or orientation")
+    if desktop_fit(width, height) is not True:
+        raise WallpaperFitError(f"{width}×{height} needs too much crop or upscaling for 2560×1600")
 
 
 def web_url(value: object, base: str = "") -> str:
@@ -691,7 +731,7 @@ def tag_suggestions(
     picked = rofi_menu(
         labels,
         f"Tags · {prefix}" if prefix else "Popular tags",
-        width=640,
+        width_chars=72,
         lines_visible=min(TAG_SUGGESTION_LIMIT, len(labels)),
     )
     if picked is None:
@@ -1038,275 +1078,25 @@ def rofi_binary() -> str:
     return found
 
 
-def clean_rofi_pid() -> None:
-    """Remove a stale rofi pid file left behind by a killed instance.
-
-    rofi normally does this itself, but a dirty build or a hard kill can leave
-    the file behind and make the next launch look like it did nothing.
-    """
-    runtime = Path(
-        os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    )
-    pidfile = runtime / "rofi.pid"
+def run_rofi(command: list[str], entries: bytes, custom=()) -> subprocess.CompletedProcess:
+    # Wait for the previous Rofi process to exit before opening another.
+    # Rofi owns its pidfile and reads the atomically replaced palette on launch.
     try:
-        pid = int(pidfile.read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        pidfile.unlink(missing_ok=True)
-    except PermissionError:
-        pass
+        result = subprocess.run(command, input=entries, capture_output=True, check=False)
+    except OSError as exc:
+        raise BooruError(f"cannot start Rofi: {exc}") from exc
+    if result.returncode not in (0, 1, *custom):
+        detail = result.stderr.decode("utf-8", "replace").strip()
+        raise BooruError(f"Rofi exited with status {result.returncode}" + (f": {detail}" if detail else ""))
+    return result
 
 
-# rofi 2.x on X11 needs a settling period after each invocation. 250 ms is
-# enough for the old window to disappear, while keeping page flips snappy.
-_ROFI_COOLDOWN = 0.25
-
-
-def rofi_cooldown() -> None:
-    """Give X11 time to release the pointer/keyboard grab."""
-    time.sleep(_ROFI_COOLDOWN)
-
-
-def screen_size() -> tuple[int, int]:
-    try:
-        out = subprocess.check_output(
-            ["xdotool", "getdisplaygeometry"],
-            text=True,
-            timeout=2,
-            stderr=subprocess.DEVNULL,
-        )
-        width, height = out.split()
-        return int(width), int(height)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 1920, 1080
-
-
-def rofi_theme_args() -> list[str]:
-    # rofi always reads ~/.config/rofi/config.rasi, which imports the generated
-    # palette (theme.rasi). Passing -theme here would replace that import and
-    # leave @bg-col/@blue undefined.
-    return []
-
-
-GRID_THEME = """
-window {
-    width: 1400px;
-    height: 900px;
-    border: 2px;
-    border-color: @border-col;
-    border-radius: 10px;
-    background-color: @bg-col;
-    padding: 0;
-}
-mainbox {
-    background-color: @bg-col;
-    padding: 10px;
-}
-inputbar {
-    background-color: @bg-col;
-    padding: 8px;
-    margin: 0 0 10px 0;
-}
-prompt {
-    background-color: @blue;
-    text-color: @bg-col;
-    padding: 5px 10px;
-    border-radius: 4px;
-}
-entry {
-    text-color: @fg-col;
-    padding: 5px 10px;
-}
-listview {
-    columns: 4;
-    lines: 3;
-    spacing: 12px;
-    padding: 4px;
-    margin: 0;
-    background-color: @bg-col;
-    scrollbar: false;
-    fixed-columns: true;
-    dynamic: false;
-}
-element {
-    orientation: vertical;
-    padding: 8px;
-    spacing: 4px;
-    border-radius: 8px;
-    background-color: @bg-col-light;
-    text-color: @fg-col;
-}
-element selected {
-    background-color: @selected-col;
-    text-color: @fg-col2;
-    border: 2px;
-    border-color: @blue;
-}
-element-icon {
-    size: 240px;
-    border-radius: 6px;
-}
-element-text {
-    horizontal-align: 0.5;
-    vertical-align: 0.5;
-}
-message {
-    background-color: @bg-col;
-    text-color: @grey;
-    padding: 4px 8px;
-}
-textbox {
-    background-color: @bg-col;
-    text-color: @grey;
-}
-"""
-
-MENU_THEME = """
-window {
-    width: 820px;
-    height: 520px;
-    border: 2px;
-    border-color: @border-col;
-    border-radius: 10px;
-    background-color: @bg-col;
-}
-mainbox {
-    background-color: @bg-col;
-    padding: 10px;
-}
-inputbar {
-    background-color: @bg-col;
-}
-prompt {
-    background-color: @blue;
-    text-color: @bg-col;
-    padding: 5px 10px;
-    border-radius: 4px;
-}
-entry {
-    text-color: @fg-col;
-    padding: 5px 10px;
-}
-element {
-    padding: 7px 10px;
-    border-radius: 5px;
-    background-color: @bg-col;
-    text-color: @fg-col;
-}
-element selected {
-    background-color: @selected-col;
-    text-color: @fg-col2;
-}
-listview {
-    columns: 1;
-    lines: 10;
-    scrollbar: false;
-    background-color: @bg-col;
-}
-message {
-    background-color: @bg-col;
-    text-color: @grey;
-    padding: 4px 8px;
-}
-textbox {
-    background-color: @bg-col;
-    text-color: @grey;
-}
-"""
-
-# Dedicated compact theme for the tag-search bar. It is tall enough for the
-# input line, the hint line and one result row, so the editable entry is never
-# clipped off the top of the window.
-SEARCH_THEME = """
-window {
-    width: 820px;
-    height: 190px;
-    border: 2px;
-    border-color: @border-col;
-    border-radius: 10px;
-    background-color: @bg-col;
-}
-mainbox {
-    background-color: @bg-col;
-    padding: 12px;
-}
-inputbar {
-    background-color: @bg-col;
-    padding: 6px;
-    margin: 0 0 6px 0;
-}
-prompt {
-    background-color: @blue;
-    text-color: @bg-col;
-    padding: 5px 10px;
-    border-radius: 4px;
-}
-entry {
-    text-color: @fg-col;
-    padding: 5px 10px;
-}
-listview {
-    columns: 1;
-    lines: 1;
-    scrollbar: false;
-    background-color: @bg-col;
-}
-element {
-    padding: 6px 10px;
-    border-radius: 5px;
-    background-color: @bg-col;
-    text-color: @fg-col;
-}
-element selected {
-    background-color: @selected-col;
-    text-color: @fg-col2;
-}
-message {
-    background-color: @bg-col;
-    text-color: @grey;
-    padding: 2px 4px;
-}
-textbox {
-    background-color: @bg-col;
-    text-color: @grey;
-}
-"""
-
-FALLBACK_COLORS = [
-    ("@border-col", "#9081da"),
-    ("@bg-col-light", "#312e3d"),
-    ("@selected-col", "#312e3d"),
-    ("@fg-col2", "#c28cd9"),
-    ("@bg-col", "#141319"),
-    ("@fg-col", "#ececee"),
-    ("@blue", "#9081da"),
-    ("@grey", "#928fa3"),
-]
-
-
-def themed_args(theme_str: str) -> list[str]:
-    args = rofi_theme_args()
-    if not (config_home() / "rofi" / "theme.rasi").is_file():
-        for name, value in FALLBACK_COLORS:
-            theme_str = theme_str.replace(name, value)
-    return args + ["-theme-str", theme_str]
-
-
-def rofi_menu(lines: list[str], prompt: str, *, width: int = 700, lines_visible: int = 10) -> str | None:
+def rofi_menu(lines: list[str], prompt: str, *, width_chars: int = 78, lines_visible: int = 10) -> str | None:
     if not lines:
         return None
-    clean_rofi_pid()
-    screen_w, screen_h = screen_size()
-    width = min(width, max(420, screen_w - 80))
-    lines_visible = max(1, min(lines_visible, max(3, (screen_h - 160) // 42)))
     text = "\n".join(lines) + "\n"
-    theme = MENU_THEME.replace("lines: 10;", f"lines: {lines_visible};")
-    theme = theme.replace("width: 820px;", f"width: {width}px;")
-    menu_height = min(100 + lines_visible * 42, screen_h - 100)
-    theme = theme.replace("height: 520px;", f"height: {menu_height}px;")
+    layout = (f"window {{ width: calc(92% min {width_chars}ch); }} "
+              f"listview {{ lines: {max(1, min(lines_visible, 12))}; }}")
     command = [
         rofi_binary(),
         "-dmenu",
@@ -1315,31 +1105,19 @@ def rofi_menu(lines: list[str], prompt: str, *, width: int = 700, lines_visible:
         "-no-custom",
         "-p",
         prompt,
+        "-theme-str",
+        layout,
     ]
-    command += themed_args(theme)
-    try:
-        result = subprocess.run(
-            command,
-            input=text.encode(),
-            stdout=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        raise BooruError(f"cannot start rofi: {exc}") from exc
+    result = run_rofi(command, text.encode())
     if result.returncode != 0:
-        rofi_cooldown()
         return None
-    rofi_cooldown()
     return result.stdout.decode("utf-8", "replace").strip() or None
 
 
 def rofi_text(prompt: str, initial: str = "") -> str | None:
     """Free-text prompt. The previous value is offered as a selectable line."""
-    clean_rofi_pid()
     lines = [initial] if initial else []
     text = "\n".join(lines) + ("\n" if lines else "")
-    theme = MENU_THEME.replace("height: 520px;", "height: 140px;")
-    theme = theme.replace("lines: 10;", "lines: 1;")
     command = [
         rofi_binary(),
         "-dmenu",
@@ -1347,20 +1125,11 @@ def rofi_text(prompt: str, initial: str = "") -> str | None:
         "-no-history",
         "-p",
         prompt,
-    ] + themed_args(theme)
-    try:
-        result = subprocess.run(
-            command,
-            input=text.encode(),
-            stdout=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        raise BooruError(f"cannot start rofi: {exc}") from exc
+        "-theme", "prompt.rasi",
+    ]
+    result = run_rofi(command, text.encode())
     if result.returncode != 0:
-        rofi_cooldown()
         return None
-    rofi_cooldown()
     return result.stdout.decode("utf-8", "replace").strip()
 
 
@@ -1375,57 +1144,51 @@ def preview_path(post: Post) -> Path:
     return folder / f"{post.provider}_{post.id}_{url_key}.img"
 
 
-def placeholder_preview() -> Path | None:
-    """A calm grey thumbnail for posts whose preview has not arrived yet."""
-    folder = cache_dir() / "previews"
-    target = folder / "_placeholder.png"
-    if valid_image_file(target):
-        return target
+@functools.lru_cache(maxsize=512)
+def decode_preview(path: Path, _identity: tuple[int, ...]) -> bool:
+    from PIL import Image
     try:
-        from PIL import Image, ImageDraw
-    except ImportError:
-        return None
-    folder.mkdir(parents=True, exist_ok=True)
-    size = 320
-    image = Image.new("RGB", (size, size), "#24222e")
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle(
-        (28, 28, size - 28, size - 28),
-        radius=18,
-        outline="#4a4658",
-        width=4,
-    )
-    # Tiny landscape glyph: sun + two hills.
-    draw.ellipse((196, 80, 250, 134), fill="#8a7fb0")
-    draw.polygon(
-        [(44, 250), (132, 150), (196, 214), (246, 164), (278, 250)],
-        fill="#38344a",
-    )
-    tmp = target.with_suffix(f".{os.getpid()}.tmp")
+        with Image.open(path, formats=("JPEG", "PNG", "WEBP", "GIF")) as image:
+            if image.width * image.height > PREVIEW_MAX_PIXELS:
+                return False
+            image.load()
+        return True
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return False
+
+
+def valid_preview(path: Path) -> bool:
     try:
-        image.save(tmp, format="PNG")
-        tmp.replace(target)
+        info = path.stat()
+        return (stat.S_ISREG(info.st_mode) and 0 < info.st_size <= PREVIEW_MAX_BYTES
+                and decode_preview(path, (info.st_dev, info.st_ino, info.st_size,
+                                          info.st_mtime_ns, info.st_ctime_ns)))
     except OSError:
-        tmp.unlink(missing_ok=True)
-        return None
-    return target
+        return False
 
 
-def download_preview(post: Post) -> Path | None:
+def preview_is_fresh(path: Path) -> bool:
+    try:
+        return valid_image_file(path) and time.time() - path.stat().st_mtime <= PREVIEW_CACHE_TTL
+    except OSError:
+        return False
+
+
+def download_preview(post: Post, *, refresh: bool = False) -> Path | None:
     target = preview_path(post)
     with (cache_dir() / f"preview-{post.id % 256}.lock").open("a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return target if valid_image_file(target) else None
-        cached = valid_image_file(target)
-        if cached and time.time() - target.stat().st_mtime <= PREVIEW_CACHE_TTL:
+            return target if valid_preview(target) else None
+        cached = valid_preview(target)
+        if not refresh and cached and preview_is_fresh(target):
             return target
         tmp = target.with_suffix(f".{os.getpid()}.tmp")
         try:
             status = transfer(post.preview_url, image_headers(post), tmp,
                               PREVIEW_TIMEOUT, PREVIEW_MAX_BYTES)
-            if 200 <= status < 300 and valid_image_file(tmp):
+            if 200 <= status < 300 and valid_preview(tmp):
                 tmp.replace(target)
                 return target
         except (BooruError, OSError):
@@ -1473,7 +1236,7 @@ def fetch_previews(
     pending: list[Post] = []
     for post in posts:
         target = preview_path(post)
-        if valid_image_file(target):
+        if valid_preview(target):
             previews[post.id] = target
             try:
                 if time.time() - target.stat().st_mtime <= PREVIEW_CACHE_TTL:
@@ -1503,34 +1266,33 @@ def fetch_previews(
 
 
 def refresh_previews(posts: list[Post], previews: dict[int, Path]) -> None:
-    """Pick up thumbnails the background worker finished while the grid was
-    open, so reopening it after a save upgrades placeholders without a wait."""
+    """Pick up thumbnails published by the background worker."""
     for post in posts:
-        if post.id in previews:
-            continue
         target = preview_path(post)
-        if valid_image_file(target):
+        if valid_preview(target):
             previews[post.id] = target
+        else:
+            previews.pop(post.id, None)
 
 
 def build_entries(
     posts: list[Post],
     previews: dict[int, Path],
     download_root: Path,
-) -> bytes:
-    placeholder = placeholder_preview()
+) -> tuple[bytes, list[Post]]:
     chunks: list[bytes] = []
+    visible: list[Post] = []
     for post in posts:
+        icon = previews.get(post.id)
+        if icon is None or not valid_preview(icon):
+            continue
         label = post.label()
         target = provider_folder(download_root, post.provider) / safe_name(post)
         if valid_image_file(target):
             label = "✓ " + label
-        line = label.encode()
-        icon = previews.get(post.id) or placeholder
-        if icon:
-            line += b"\0icon\x1f" + str(icon).encode()
-        chunks.append(line + b"\n")
-    return b"".join(chunks)
+        chunks.append(label.encode() + b"\0icon\x1f" + os.fsencode(icon) + b"\n")
+        visible.append(post)
+    return b"".join(chunks), visible
 
 
 def grid_index(result: subprocess.CompletedProcess, count: int) -> int | None:
@@ -1540,87 +1302,6 @@ def grid_index(result: subprocess.CompletedProcess, count: int) -> int | None:
         if 0 <= index < count:
             return index
     return None
-
-
-# Thumbnail grid metrics. The numbers mirror GRID_THEME: element padding,
-# listview spacing and one text line below the icon. Keeping them in one place
-# lets the window shrink to the cells it shows on any monitor. Rofi adds a few
-# hidden pixels to every row, so GRID_ROW_EXTRA is deliberately generous: a
-# slightly short window silently hides the last row.
-GRID_ICON_MIN = 120
-GRID_ICON_MAX = 420
-GRID_ELEMENT_PAD = 8
-GRID_CELL_GAP = 12
-GRID_ROW_EXTRA = 65
-GRID_CHROME = 136
-
-
-def grid_layout(count: int) -> tuple[int, int, int, int, int]:
-    """Scale the grid to the screen.
-
-    Rofi fills a multi-column dmenu top-to-bottom, so the layout is chosen by
-    row count: ``columns = ceil(count / rows)``. That keeps the window width
-    equal to the columns actually drawn (no empty strip on the right) and
-    guarantees no item is left out. Returns
-    ``(width, height, columns, lines, icon)``.
-    """
-    screen_w, screen_h = screen_size()
-    max_w = max(560, screen_w - 120)
-    max_h = max(360, screen_h - 40)
-    icon_cap = int(min(GRID_ICON_MAX, max(GRID_ICON_MIN + 60, screen_h * 0.20)))
-    cell_extra_w = 2 * GRID_ELEMENT_PAD + GRID_CELL_GAP
-
-    best: tuple[float, int, int, int] | None = None
-    # Never stack fewer than ~4 items per row: a five-result page should be a
-    # wide banner, not one tall column of giant thumbnails.
-    rows_cap = max(1, min(8, (count + 3) // 4))
-    for rows in range(1, rows_cap + 1):
-        columns = (count + rows - 1) // rows
-        if columns > 9:
-            continue
-        icon_w = (max_w - 16) / columns - cell_extra_w
-        if icon_w < GRID_ICON_MIN:
-            continue
-        icon_h = (max_h - GRID_CHROME - 8) / rows - GRID_ROW_EXTRA
-        icon = int(min(icon_w, icon_h, icon_cap))
-        if icon < GRID_ICON_MIN:
-            icon = GRID_ICON_MIN
-        cell_w = icon + cell_extra_w
-        row_h = icon + GRID_ROW_EXTRA
-        lines = max(1, min(rows, (max_h - GRID_CHROME - 8) // row_h))
-        width = min(max_w, max(720, columns * cell_w + 16))
-        height = min(max_h, GRID_CHROME + lines * row_h + 8)
-        fill = (width / max_w) * (height / max_h)
-        # A completely filled grid looks tidier: prefer row counts where every
-        # column is full (24 results -> 6x4 rather than 5x5 with a gap).
-        slots = rows * columns
-        ragged = (slots - count) / slots if slots else 0.0
-        # Keep the grid from becoming one huge row or a single tall column.
-        aspect = (columns * cell_w) / (lines * row_h)
-        score = fill - 0.06 * ragged - 0.04 * abs(aspect - 1.6)
-        if best is None or score > best[0]:
-            best = (score, columns, lines, icon)
-
-    if best is None:
-        rows = max(1, min(4, count))
-        columns = (count + rows - 1) // rows
-        icon = GRID_ICON_MIN
-        cell_w = icon + cell_extra_w
-        row_h = icon + GRID_ROW_EXTRA
-        return (
-            min(max_w, max(720, columns * cell_w + 16)),
-            min(max_h, GRID_CHROME + rows * row_h + 8),
-            columns,
-            rows,
-            icon,
-        )
-
-    _, columns, lines, icon = best
-    cell_w = icon + cell_extra_w
-    row_h = icon + GRID_ROW_EXTRA
-    width = min(max_w, max(720, columns * cell_w + 16))
-    height = min(max_h, GRID_CHROME + lines * row_h + 8)
-    return width, height, columns, lines, icon
 
 
 def run_grid(
@@ -1642,7 +1323,6 @@ def run_grid(
     Alt+R reloads thumbnails that finished downloading in the background.
     `selected_row` keeps the user's place when the grid reopens after a save.
     """
-    clean_rofi_pid()
     selected_row = max(0, min(selected_row, max(0, count - 1)))
     command = [
         rofi_binary(),
@@ -1650,6 +1330,7 @@ def run_grid(
         "-i",
         "-no-history",
         "-no-custom",
+        "-no-auto-select",
         "-show-icons",
         "-format",
         "i",
@@ -1685,9 +1366,9 @@ def run_grid(
         f"Enter — {enter_label}",
         "Alt+A — wallpaper",
         "Alt+S — save only",
-    ]
+    ] if count else []
     if pending > 0:
-        parts.append(f"{pending} thumbnail(s) loading")
+        parts.append(f"{pending} preview(s) unavailable")
     if has_prev:
         parts.append("Alt+B — prev page")
     if has_next:
@@ -1695,52 +1376,33 @@ def run_grid(
     parts += ["Alt+G — go to page", "Alt+R — reload thumbnails", "Alt+Q — quit", "Esc — search"]
     command += ["-mesg", "   ·   ".join(parts)]
 
-    width, height, columns, lines, icon = grid_layout(count)
-    grid_theme = GRID_THEME.replace("width: 1400px;", f"width: {width}px;")
-    grid_theme = grid_theme.replace("height: 900px;", f"height: {height}px;")
-    grid_theme = grid_theme.replace("columns: 4;", f"columns: {columns};")
-    grid_theme = grid_theme.replace("lines: 3;", f"lines: {lines};")
-    grid_theme = grid_theme.replace("size: 240px;", f"size: {icon}px;")
-    command += themed_args(grid_theme)
-    try:
-        result = subprocess.run(
-            command,
-            input=entries,
-            stdout=subprocess.PIPE,
-            check=False,
-        )
-    except OSError as exc:
-        raise BooruError(f"cannot start rofi: {exc}") from exc
+    if count:
+        command += grid_args(count, online=True)
+    else:
+        command += ["-theme", "prompt.rasi", "-no-show-icons"]
+        entries = b"No previews ready. Retry with Alt+R or change the page.\n"
+    result = run_rofi(command, entries, range(10, 17))
     debug(
         f"grid rofi rc={result.returncode} "
         f"has_next={has_next} has_prev={has_prev} count={count}"
     )
     if result.returncode == 10 and has_next:
-        rofi_cooldown()
         return "next", None
     if result.returncode == 11:
-        rofi_cooldown()
         return "save", grid_index(result, count)
     if result.returncode == 12:
-        rofi_cooldown()
         return "apply", grid_index(result, count)
     if result.returncode == 13:
-        rofi_cooldown()
         return "quit", None
     if result.returncode == 14:
-        rofi_cooldown()
         return "page", None
     if result.returncode == 15 and has_prev:
-        rofi_cooldown()
         return "prev", None
     if result.returncode == 16:
-        rofi_cooldown()
         return "refresh", None
     if result.returncode != 0:
-        rofi_cooldown()
         return "cancel", None
     index = grid_index(result, count)
-    rofi_cooldown()
     return ("pick", index) if index is not None else ("cancel", None)
 
 
@@ -1771,7 +1433,7 @@ def page_picker(settings: Settings) -> int | None:
         f"{'●' if number == current else '○'} Page {number}"
         for number in range(1, last + 1)
     ]
-    picked = rofi_menu(labels, "Go to page", width=460, lines_visible=12)
+    picked = rofi_menu(labels, "Go to page", width_chars=52, lines_visible=12)
     if picked is None:
         return None
     match = re.search(r"(\d+)", picked)
@@ -1875,9 +1537,6 @@ def search_prompt(
 
     Returns ("search"|"filters"|"provider"|"quit"|"cancel", tags_or_None).
     """
-    clean_rofi_pid()
-    screen_w = screen_size()[0]
-    width = min(900, max(720, int(screen_w * 0.36)))
     provider = PROVIDERS[settings.provider]
     size = (
         "any size"
@@ -1894,15 +1553,13 @@ def search_prompt(
     )
     text = current_tags
     while True:
-        theme = SEARCH_THEME.replace("width: 820px;", f"width: {width}px;")
-        if notice:
-            theme = theme.replace("height: 190px;", "height: 268px;")
         message = f"{notice}\n{summary}\n{hint}" if notice else f"{summary}\n{hint}"
         command = [
             rofi_binary(),
             "-dmenu",
             "-i",
             "-no-history",
+            "-theme", "prompt.rasi",
             "-p",
             "Tag search",
             "-mesg",
@@ -1930,22 +1587,11 @@ def search_prompt(
         ]
         if text:
             command += ["-filter", text]
-        command += themed_args(theme)
         # dmenu expects list items on stdin; the actual query lives in -filter.
         # A single blank line keeps the custom-input row available.
-        payload = "\n"
-        try:
-            result = subprocess.run(
-                command,
-                input=payload.encode(),
-                stdout=subprocess.PIPE,
-                check=False,
-            )
-        except OSError as exc:
-            raise BooruError(f"cannot start rofi: {exc}") from exc
+        result = run_rofi(command, b"\n", (10, 11, 12, 14, 15))
         if result.returncode in (14, 15):
             typed = result.stdout.decode("utf-8", "replace").rstrip("\r\n")
-            rofi_cooldown()
             updated = None
             if parser is not None:
                 updated = tag_suggestions(
@@ -1955,19 +1601,14 @@ def search_prompt(
             notice = ""
             continue
         if result.returncode == 10:
-            rofi_cooldown()
             return "filters", None
         if result.returncode == 11:
-            rofi_cooldown()
             return "provider", None
         if result.returncode == 12:
-            rofi_cooldown()
             return "quit", None
         if result.returncode != 0:
-            rofi_cooldown()
             return "cancel", None
         tags = result.stdout.decode("utf-8", "replace").strip()
-        rofi_cooldown()
         # Booru tags are lower-case; "Blue Sky" would otherwise silently match
         # nothing on Danbooru and friends.
         return "search", " ".join(tags.split()).lower()
@@ -2023,7 +1664,7 @@ def settings_menu(
     picked = rofi_menu(
         entries,
         f"Anime Wall · {provider['label']} · filters",
-        width=820,
+        width_chars=92,
         lines_visible=len(entries),
     )
     if picked is None:
@@ -2101,7 +1742,10 @@ def start_download(post: Post, settings: Settings, apply: bool,
                 str(Path(__file__).resolve()),
                 "--download-one",
                 json.dumps({"post": asdict(post), "download_dir": str(settings.download_dir),
-                            "apply": token, "report_status": report_status},
+                            "apply": token, "report_status": report_status,
+                            "fit": {"min_width": settings.min_width,
+                                    "min_height": settings.min_height,
+                                    "orientation": settings.orientation}},
                            ensure_ascii=False),
             ],
             stdout=subprocess.DEVNULL,
@@ -2146,7 +1790,11 @@ def download_one(payload: str) -> int:
                 # Another click can supersede an older, slower download.
                 if (cache_dir() / "apply.latest").read_text(encoding="utf-8") != token:
                     return 3 if data.get("report_status") else 0
+                require_wallpaper_fit(target, data.get("fit", {}))
                 apply_wallpaper(target)
+        except WallpaperFitError as exc:
+            notify("anime-wall", f"Saved without applying: {exc}", 6000)
+            return 4 if data.get("report_status") else 1
         except (BooruError, OSError) as exc:
             notify("anime-wall", f"Saved, but wallpaper was not applied: {exc}", 6000)
             return 1
@@ -2212,7 +1860,7 @@ def results_loop(
             settings.per_page, PROVIDERS[settings.provider]["max_limit"]
         )
         debug(f"page={settings.page} posts={len(posts)} has_next={has_next}")
-        selected_row = 0
+        selected_id = None
 
         while True:
             page_suffix = f" · page {settings.page}" if settings.page > 1 else ""
@@ -2221,18 +1869,17 @@ def results_loop(
                 f"{settings.tags or 'all'}{page_suffix}"
             )
             refresh_previews(posts, previews)
-            entries = build_entries(
-                posts, previews, settings.download_dir
-            )
+            entries, visible = build_entries(posts, previews, settings.download_dir)
+            selected_row = next((i for i, post in enumerate(visible) if post.id == selected_id), 0)
             action, index = run_grid(
                 entries,
                 prompt,
-                len(posts),
+                len(visible),
                 has_next,
                 settings.on_enter,
                 selected_row,
                 has_prev=settings.page > 1,
-                pending=sum(1 for post in posts if post.id not in previews),
+                pending=len(posts) - len(visible),
             )
             debug(f"grid action={action} index={index} page={settings.page}")
             if action == "next":
@@ -2269,8 +1916,8 @@ def results_loop(
             if action == "cancel" or index is None:
                 return "menu"
 
-            selected_row = index
-            post = posts[index]
+            post = visible[index]
+            selected_id = post.id
             if action == "save":
                 apply = False
             elif action == "apply":

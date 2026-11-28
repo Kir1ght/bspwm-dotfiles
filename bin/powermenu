@@ -1,14 +1,48 @@
-#!/bin/env bash
+#!/bin/sh
 
 # Do not let a double press open two menus / run two actions.
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/powermenu.lock"
 flock -n 9 || exit 0
 
-choice=$(printf "Lock\nLogout\nSuspend\nReboot\nShutdown" | rofi -m -1 -dmenu)
+choice=$(
+    printf '%s\n' ' Lock' '󰍃 Logout' '󰒲 Suspend' '󰜉 Reboot' '󰐥 Shutdown' |
+        rofi -m -1 -dmenu -theme power.rasi -format i -no-custom -no-auto-select \
+            -kb-move-char-back 'Control+b' -kb-move-char-forward 'Control+f' \
+            -kb-row-left 'Left,Up,Control+Page_Up' -kb-row-right 'Right,Down,Control+Page_Down' \
+            -kb-row-up 'Control+p' -kb-row-down 'Control+n' 9>&-
+) || exit 0
+here=$(dirname -- "$0")
+fail() {
+    printf '%s\n' "$*" >&2
+    timeout 2 notify-send -u critical "Power menu" "$*" 2>/dev/null || true
+    exit 1
+}
+
 case "$choice" in
-  Lock) sh $HOME/bin/screen-lock ;;
-  Logout) sh $HOME/.local/bin/screen-wake; pkill -KILL -u "$USER" ;;
-  Suspend) systemctl suspend && sh $HOME/bin/screen-lock ;;
-  Reboot) systemctl reboot ;;
-  Shutdown) systemctl poweroff ;;
+  0) "$here/screen-lock" || fail "Could not lock the screen." ;;
+  1) # Logout
+    ctl="$here/bspwmctl"
+    [ -x "$ctl" ] || fail "Logout unavailable: $ctl is missing or not executable."
+    timeout -k 1 4 "$here/screen-wake" 9>&- || true
+    # Use the menu's own X session environment; let the display manager
+    # clean up after its bspwm process exits.
+    if error=$("$ctl" quit 9>&- 2>&1); then
+        exit 0
+    else
+        status=$?
+    fi
+    case "$status" in
+        124|137) fail "Timed out waiting for bspwm to quit." ;;
+        *) fail "Could not log out: ${error:-bspwmctl exited with status $status.}" ;;
+    esac
+    ;;
+  2) # Suspend
+    "$here/idle-lock" --ready ||
+        fail "Suspend cancelled: xss-lock has no sleep-delay inhibitor for this X session."
+    # PrepareForSleep starts the locker; i3lock releases the transferred FD
+    # once its lock window is ready. Do not launch another locker here.
+    systemctl suspend || fail "Could not suspend."
+    ;;
+  3) systemctl reboot ;;
+  4) systemctl poweroff ;;
 esac

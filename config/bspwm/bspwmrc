@@ -157,9 +157,9 @@ fi
 # by install.sh and is never touched.
 background "$HOME/.local/bin/touchpad-when-mouse.sh"
 
-# Run the cursor tracker detached: it loops forever and must not block bspwmrc.
-background "$HOME/bin/caffeine.sh" --restore
-background "$HOME/bin/cursor_tracker.sh"
+# Sanitize inherited descriptors before starting xss-lock, never between
+# xss-lock and its locker: it hands i3lock the logind sleep-delay descriptor.
+background "$HOME/bin/idle-lock" --start
 
 # Swappy
 bspc rule -a Swappy state=floating centered=on

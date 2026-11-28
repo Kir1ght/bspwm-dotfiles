@@ -1,0 +1,35 @@
+@import "shared.rasi"
+
+* { dmenu-icons: true; }
+window { width: calc(94% min 130ch); }
+
+listview {
+    columns: 4;
+    lines: var(grid-rows, 3);
+    flow: horizontal;
+    fixed-columns: true;
+    fixed-height: false;
+    dynamic: true;
+    spacing: 0.45em;
+}
+
+element {
+    orientation: vertical;
+    padding: 0.5em;
+    spacing: 0.25em;
+    background-color: @bg-col-light;
+    border: 1px;
+    border-color: transparent;
+}
+
+element selected { border-color: @blue; }
+element-icon { size: calc(19% min 10.5em); horizontal-align: 0.5; }
+element-text { horizontal-align: 0.5; }
+
+@media (max-height: 900px) {
+    listview { lines: var(grid-short-rows, 2); }
+}
+
+@media (max-height: 480px) {
+    element-icon { size: calc(19% min 7.2em); }
+}

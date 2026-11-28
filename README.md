@@ -85,8 +85,9 @@ generated art is cached in `~/.cache/fastfetch`, so startup is instant.
 
 Everything is controlled from rofi: wallpapers, network, Bluetooth,
 clipboard, screenshots, audio, microphone, power, keyboard layout, and the
-keybinding cheat sheet. Rofi themes are recolored together with the rest of
-the interface.
+keybinding cheat sheet. All Rofi menus share `config/rofi/shared.rasi` and
+follow the wallpaper palette. The local picker and `anime-wall --rofi` use
+the same four-column grid, with no unused rows when a page has few results.
 
 ### 🔵 Bluetooth
 
@@ -146,11 +147,12 @@ X can cost battery on this laptop.
 
 ### 🎙️ Whisper and media
 
-`Super + D` — voice typing, `Super + Shift + D` — lecture recording. Whisper
-models are not stored in git; `./install.sh --with-whisper` downloads them.
-Media keys work through `playerctl` with an `mpd` fallback. Latin look-alikes
-that Whisper drops inside Cyrillic words (`привeт`) are replaced with the
-Cyrillic letter before typing.
+`Super + D` — Russian-first CUDA dictation (`large-v3`, FP16), with a CPU fallback.
+`Super + Shift + D` — CPU-only dictation (`small`, INT8). Press again to
+stop recording and paste. Dictation pastes UTF‑8 through the X11 clipboard
+and does not save recordings. Run `./bin/whisper-setup` to prepare the
+models (or use `--cpu-only`). See [setup and tests](docs/whisper.md).
+Media keys work through `playerctl` with an `mpd` fallback.
 
 ### 🎵 Lyrics in the terminal
 
@@ -205,7 +207,7 @@ before copying.
 | `--no-gpu` | do not touch NVIDIA |
 | `--no-firefox` | do not touch the Firefox profile |
 | `--no-update` | do not run `pacman -Syu` |
-| `--with-whisper` | download whisper.cpp models |
+| `--with-whisper` | set up faster-whisper and download models |
 | `--with-apps` | install optional applications |
 | `--with-extra` | AUR tools, themes, and `ly` |
 
@@ -240,7 +242,7 @@ before copying.
 | `Ctrl + Shift + L` | lock the screen |
 | `Super + S` | turn off the display after 2 seconds |
 | `Super + Alt + S` | wake the panel if it stayed dark |
-| `Super + D` / `Super + Shift + D` | Whisper: typing, lecture recording |
+| `Super + D` / `Super + Shift + D` | Whisper dictation: CUDA with fallback / CPU only |
 | `Super + Ctrl + B` | Bluetooth: connect, codec, pair, forget |
 | `Super + Shift + U` | touchpad: toggle auto-disable while a mouse is connected |
 | `Super + Shift + O` | projector: toggle HDMI mirroring |
@@ -553,7 +555,7 @@ requested brightness is unchanged, so the driver never re-applies it).
 - Arch/CachyOS and X11 only; Wayland is not supported.
 - `hz-toggle` and `dual_monitors.sh` are tied to specific hardware. On another
   machine, check `xrandr --query` first.
-- Whisper models are not stored in git; `--with-whisper` downloads them.
+- Whisper models are not stored in git; `./bin/whisper-setup` downloads them for offline dictation.
 - picom starts with profile `1.conf`. If you enable the second profile,
   screenshots still will not be blurred: `slop` is in the exceptions.
   The profile animates window open/close and layout changes; comment out the

@@ -110,6 +110,9 @@ class Gallery(Gtk.ApplicationWindow):
         self.grid = Gtk.FlowBox(homogeneous=True, column_spacing=9, row_spacing=9,
                                 activate_on_single_click=False, max_children_per_line=5,
                                 selection_mode=Gtk.SelectionMode.SINGLE)
+        # Keep the rows at their natural height even when the scroller has
+        # room for more results. A short page must not stretch its cards.
+        self.grid.set_valign(Gtk.Align.START)
         self.grid.connect("selected-children-changed", self.select_post)
         self.grid.connect("child-activated", lambda _, child: self.grid.select_child(child))
         scroller.set_child(self.grid)
@@ -323,9 +326,17 @@ class Gallery(Gtk.ApplicationWindow):
             tile.set_child(card)
             self.grid.append(tile)
             thumb = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, can_shrink=True)
-            thumb.set_size_request(130, 106)
             thumb.add_css_class("thumbnail")
-            card.append(thumb)
+            # Keep one frame ratio for the grid. If a portrait can report its
+            # own natural height, FlowBox makes every card in the row that tall.
+            slot = Gtk.Overlay()
+            slot.set_size_request(132, 82)
+            slot.add_overlay(thumb)
+            slot.set_measure_overlay(thumb, False)
+            slot.set_clip_overlay(thumb, True)
+            frame = Gtk.AspectFrame(ratio=1.6, obey_child=False)
+            frame.set_child(slot)
+            card.append(frame)
             shot = label(post.label())
             shot.set_xalign(0.5)
             card.append(shot)
@@ -345,15 +356,21 @@ class Gallery(Gtk.ApplicationWindow):
 
     def preview_texture(self, post):
         cached = self.api.preview_path(post)
-        path = cached if self.api.valid_image_file(cached) else self.api.download_preview(post)
-        if path is None:
-            return None
-        with Image.open(path) as image:
-            image.draft("RGB", (480, 320))
-            image.thumbnail((480, 320))
-            rgba = image.convert("RGBA")
-            return Gdk.MemoryTexture.new(rgba.width, rgba.height, Gdk.MemoryFormat.R8G8B8A8,
-                                         GLib.Bytes.new(rgba.tobytes()), rgba.width * 4)
+        path = cached if self.api.preview_is_fresh(cached) else self.api.download_preview(post)
+        for attempt in range(2):
+            if path is None:
+                break
+            try:
+                with Image.open(path) as image:
+                    image.draft("RGB", (480, 320))
+                    image.thumbnail((480, 320))
+                    rgba = image.convert("RGBA")
+                    return Gdk.MemoryTexture.new(rgba.width, rgba.height, Gdk.MemoryFormat.R8G8B8A8,
+                                                 GLib.Bytes.new(rgba.tobytes()), rgba.width * 4)
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                if attempt == 0:
+                    path = self.api.download_preview(post, refresh=True)
+        return None
 
     def finish_preview(self, serial, tile, picture, future):
         if self.closed or serial != self.request:
@@ -372,7 +389,13 @@ class Gallery(Gtk.ApplicationWindow):
         selection = grid.get_selected_children()
         self.post = selection[0].post if selection else None
         self.large.set_paintable(selection[0].preview if selection else None)
-        self.metadata.set_text(self.post.label() if self.post else "Выберите изображение")
+        if self.post:
+            fit = self.api.desktop_fit(self.post.width, self.post.height)
+            description = ("Размер неизвестен · проверим после скачивания" if fit is None else
+                           "Подходит для 2560×1600" if fit else "Не подходит для 2560×1600")
+            self.metadata.set_text(f"{self.post.label()}\n{description}")
+        else:
+            self.metadata.set_text("Выберите изображение")
         self.tags.set_text(" · ".join(self.post.tags.split()[:14]) if self.post else "")
         self.update_actions()
 
@@ -390,7 +413,8 @@ class Gallery(Gtk.ApplicationWindow):
         if key in self.jobs:
             return
         try:
-            worker = self.api.start_download(post, self.settings, apply, report_status=True)
+            worker = self.api.start_download(post, self.active_query or self.settings,
+                                             apply, report_status=True)
         except OSError as exc:
             self.activity.set_text(f"Не удалось начать загрузку: {exc}")
             return
@@ -406,8 +430,10 @@ class Gallery(Gtk.ApplicationWindow):
                 return GLib.SOURCE_CONTINUE
             self.jobs.pop(key, None)
             self.update_actions()
-            if code in (0, 3):
+            if code in (0, 3, 4):
                 message = "Обои установлены" if apply and code == 0 else "Сохранено в папку загрузок"
+                if code == 4:
+                    message = "Сохранено без применения: размер или пропорции не подходят"
                 self.activity.set_text(f"{message} · #{post.id}")
                 tile = self.grid.get_first_child()
                 while tile:

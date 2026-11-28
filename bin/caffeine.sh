@@ -84,6 +84,28 @@ disable() {
     restore_x "$state" && rm -f -- "$state"
 }
 
+idle_policy() {
+    # This sets the baseline for xss-lock. Preserve a nonzero user timeout.
+    # Also migrate an active Caffeine state saved before auto-lock existed.
+    if [ -f "$state" ]; then
+        read -r baseline cycle_before dpms_before standby_before suspend_before off_before <"$state" ||
+            return 1
+        if [ "$baseline" = 0 ]; then
+            tmp=$(mktemp "$state.XXXXXX") || return 1
+            if ! printf '%s %s %s %s %s %s\n' \
+                300 "$cycle_before" "$dpms_before" "$standby_before" "$suspend_before" "$off_before" >"$tmp" ||
+               ! mv -f -- "$tmp" "$state"; then
+                rm -f -- "$tmp"
+                return 1
+            fi
+        fi
+        enable
+    else
+        read_x || return 1
+        [ "$saver" != 0 ] || x s 300 "$cycle"
+    fi
+}
+
 case "${1:-}" in
     --active) [ -f "$state" ] ;;
     --watch)
@@ -106,7 +128,7 @@ case "${1:-}" in
             sleep 15 8>&-
         done
         ;;
-    --on|--off|--toggle|--restore)
+    --on|--off|--toggle|--restore|--idle-policy)
         mkdir -p -- "$runtime" || exit 1
         exec 9>"$state.lock"
         flock -w 2 9 || exit 1
@@ -114,6 +136,7 @@ case "${1:-}" in
             --on) enable ;;
             --off) disable ;;
             --restore) [ ! -f "$state" ] || enable ;;
+            --idle-policy) idle_policy ;;
             --toggle) if [ -f "$state" ]; then disable; else enable; fi ;;
         esac
         ;;

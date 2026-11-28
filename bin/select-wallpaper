@@ -10,6 +10,8 @@ Enter applies the selected image. Alt+V opens a full-screen preview, Alt+L
 switches between the desktop and lock screen libraries, Esc cancels. Desktop
 wallpapers are applied through random_wallpaper (single-worker lock and palette
 rebuild included); lock screen changes only update ~/.current_lockscreen.
+Alt+S toggles screen fit for the current library, Alt+R refreshes previews,
+and Alt+A archives the selected file after confirmation.
 
 Desktop mode scans only Wallpaper_desktop. Lock screen mode lists
 Wallpaper_lockscreen first, then the desktop library as candidates; choosing a
@@ -26,13 +28,20 @@ from __future__ import annotations
 import concurrent.futures
 import fcntl
 import hashlib
-import math
+import html
+import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
+
+from wallpaper_rofi import grid_args
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 IMAGES_ROOT = Path.home() / "Images"
@@ -49,91 +58,15 @@ CACHE_ROOT = Path(
     os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
 ) / "select-wallpaper"
 THUMB_DIR = CACHE_ROOT / "thumbs"
+GC_MARKER = CACHE_ROOT / "last-gc"
+# Same lock as random_wallpaper's imports and live-link updates. Keep this
+# path independent of XDG_CACHE_HOME, just like the Bash script.
+LIBRARY_LOCK = IMAGES_ROOT.parent / ".cache/theme/wallpaper-import.lock"
+FIT_SIZE = (2560, 1600)
+META_BUDGET = 0.12
+STALE_SECONDS = 30 * 86400
 
-# Layout metrics mirrored by the rofi theme below.
-ELEMENT_PAD = 8
-CELL_GAP = 14
-# Rofi adds a text line and hidden pixels below every icon; 64px matches the
-# measured row overhead in the Anime Wall grid (see GRID_ROW_EXTRA there).
-ROW_EXTRA = 64
-CHROME = 126
-ICON_CAP = 380
-ICON_MIN = 170
 THUMB_SIZE = 480
-
-GRID_THEME = f"""
-window {{
-    width: 1600px;
-    height: 1100px;
-    border: 2px;
-    border-color: @border-col;
-    border-radius: 10px;
-    background-color: @bg-col;
-    padding: 0;
-}}
-mainbox {{
-    background-color: @bg-col;
-    padding: 12px;
-}}
-inputbar {{
-    background-color: @bg-col;
-    padding: 8px;
-    margin: 0 0 10px 0;
-}}
-prompt {{
-    background-color: @blue;
-    text-color: @bg-col;
-    padding: 5px 10px;
-    border-radius: 4px;
-}}
-entry {{
-    text-color: @fg-col;
-    padding: 5px 10px;
-}}
-listview {{
-    columns: 4;
-    lines: 3;
-    spacing: {CELL_GAP}px;
-    padding: 4px;
-    margin: 0;
-    background-color: @bg-col;
-    scrollbar: false;
-    fixed-columns: true;
-    dynamic: false;
-}}
-element {{
-    orientation: vertical;
-    padding: {ELEMENT_PAD}px;
-    spacing: 4px;
-    border-radius: 8px;
-    background-color: @bg-col-light;
-    text-color: @fg-col;
-}}
-element selected {{
-    background-color: @selected-col;
-    text-color: @fg-col2;
-    border: 2px;
-    border-color: @blue;
-}}
-element-icon {{
-    size: 260px;
-    border-radius: 6px;
-}}
-element-text {{
-    horizontal-align: 0.5;
-    vertical-align: 0.5;
-    text-color: @fg-col;
-}}
-message {{
-    background-color: @bg-col;
-    text-color: @grey;
-    padding: 4px 8px;
-}}
-textbox {{
-    background-color: @bg-col;
-    text-color: @grey;
-}}
-"""
 
 
 def notify(title: str, body: str, timeout: int = 2500) -> None:
@@ -242,116 +175,159 @@ def thumbnail_path(src: Path) -> Path | None:
     key = hashlib.sha1(
         f"{src}\0{stat.st_mtime_ns}\0{stat.st_size}".encode()
     ).hexdigest()[:20]
-    return THUMB_DIR / f"{key}.jpg"
+    return THUMB_DIR / f"{key}.png"
+
+
+def has_thumbnail(path: Path) -> bool:
+    try:
+        info = path.stat()
+        return stat.S_ISREG(info.st_mode) and info.st_size > 0
+    except OSError:
+        return False
+
+
+@contextmanager
+def library_lock(timeout: float):
+    LIBRARY_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LIBRARY_LOCK.open("a") as lock:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise OSError("Библиотека занята. Попробуй ещё раз.") from exc
+                time.sleep(0.02)
+        yield
+
+
+def publish_cache(src: Path, target: Path, destination: Path, write) -> None:
+    # Decode before taking the shared lock. If the source was archived or
+    # replaced in the meantime, never publish an orphaned cache entry.
+    with tempfile.NamedTemporaryFile(dir=THUMB_DIR, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            write(handle)
+            handle.close()
+            with library_lock(0.2):
+                if thumbnail_path(src) == target:
+                    temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def cache_dimensions(src: Path, target: Path) -> None:
+    from PIL import Image
+    destination = target.with_suffix(".json")
+    if destination.is_file():
+        return
+    size = None
+    try:
+        with Image.open(src) as image:
+            size = image.size
+            if image.getexif().get(274) in (5, 6, 7, 8):
+                size = size[::-1]
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        pass
+    publish_cache(src, target, destination, lambda out: out.write(json.dumps(size).encode()))
 
 
 def build_thumbnail(src: Path, target: Path) -> None:
-    tool = shutil.which("magick") or shutil.which("convert")
-    if not tool:
+    from PIL import Image, ImageOps
+    if has_thumbnail(target):
         return
-    tmp = target.with_suffix(f".{os.getpid()}.tmp.jpg")
-    command = [
-        tool,
-        f"{src}[0]",
-        "-auto-orient",
-        "-thumbnail",
-        f"{THUMB_SIZE}x{THUMB_SIZE}>",
-        "-background",
-        "#131819",
-        "-alpha",
-        "remove",
-        "-alpha",
-        "off",
-        "-quality",
-        "82",
-        str(tmp),
-    ]
     try:
-        result = subprocess.run(
-            command,
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-        )
-        if result.returncode == 0 and tmp.is_file():
-            tmp.replace(target)
-    except (OSError, subprocess.TimeoutExpired):
+        with Image.open(src) as image:
+            image.draft("RGB", (THUMB_SIZE, THUMB_SIZE))
+            image.thumbnail((THUMB_SIZE, THUMB_SIZE), Image.Resampling.LANCZOS)
+            thumb = ImageOps.exif_transpose(image).convert("RGBA")
+        publish_cache(src, target, target, lambda out: thumb.save(out, "PNG", compress_level=3))
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         pass
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
-def build_thumbnails(images: list[Path]) -> dict[Path, Path | None]:
-    """Render missing previews in parallel; never blocks on one broken file."""
-    THUMB_DIR.mkdir(parents=True, exist_ok=True)
-    pairs: list[tuple[Path, Path]] = []
-    ready: dict[Path, Path | None] = {}
-    for image in images:
-        target = thumbnail_path(image)
-        if target is None:
-            continue
-        if target.is_file():
-            ready[image] = target
-        else:
-            pairs.append((image, target))
-    if pairs:
-        workers = min(8, max(2, (os.cpu_count() or 4)))
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            list(pool.map(lambda pair: build_thumbnail(*pair), pairs))
-        for image, target in pairs:
-            ready[image] = target if target.is_file() else None
-    return ready
-
-
-def screen_size() -> tuple[int, int]:
-    try:
-        output = subprocess.run(
-            ["xrandr", "--current"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=4,
-        ).stdout
-        for line in output.splitlines():
-            if "*" not in line:
+def collect_old_previews(current: set[str]) -> None:
+    cutoff = time.time() - STALE_SECONDS
+    removed = 0
+    with os.scandir(THUMB_DIR) as files:
+        for index, entry in enumerate(files):
+            if index >= 1024 or removed >= 32:
+                break
+            path = Path(entry.name)
+            if (path.suffix not in {".jpg", ".png", ".json"} or entry.name in current
+                    or not re.fullmatch(r"[0-9a-f]{20}", path.stem)):
                 continue
-            match = re.search(r"(\d+)x(\d+)\+", line)
-            if match:
-                return int(match.group(1)), int(match.group(2))
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+            try:
+                if entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
+                    (THUMB_DIR / entry.name).unlink()
+                    removed += 1
+            except OSError:
+                continue
+    GC_MARKER.touch()
+
+
+def gc_due() -> bool:
     try:
-        output = subprocess.run(
-            ["xdpyinfo"],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=4,
-        ).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        output = ""
-    match = re.search(r"dimensions:\s+(\d+)x(\d+)", output)
-    if match:
-        return int(match.group(1)), int(match.group(2))
-    return 1920, 1080
+        return time.time() - GC_MARKER.stat().st_mtime >= 86400
+    except OSError:
+        return True
 
 
-def grid_layout(count: int, screen: tuple[int, int]) -> tuple[int, int, int, int, int]:
-    """Return (width, height, columns, lines, icon) for the thumbnail grid."""
-    screen_w, screen_h = screen
-    max_w = max(600, screen_w - 120)
-    max_h = max(420, screen_h - 80)
-    columns = min(6, max(3, round(screen_w / 384)))
-    columns = min(columns, max(1, count))
-    rows = min(3, max(1, math.ceil(count / columns)))
-    icon_by_width = (max_w - 24) / columns - (2 * ELEMENT_PAD + CELL_GAP)
-    icon_by_height = (max_h - CHROME - 12) / rows - ROW_EXTRA
-    icon = int(max(ICON_MIN, min(ICON_CAP, icon_by_width, icon_by_height)))
-    cell_w = icon + 2 * ELEMENT_PAD
-    width = min(max_w, columns * cell_w + CELL_GAP * (columns - 1) + 24)
-    height = min(max_h, CHROME + rows * (icon + ROW_EXTRA) + 6)
-    return width, height, columns, rows, icon
+def warm_cache(fd: int, mode: str) -> int:
+    # The parent passed an already locked open file description. The lock is
+    # released when this worker exits, not when the Rofi picker closes.
+    os.set_inheritable(fd, False)
+    images, _ = find_images(LIBRARY_DIRS[mode],
+                            LIBRARY_DIRS["desktop" if mode == "lockscreen" else "lockscreen"])
+    pairs = [(src, key) for src in images if (key := thumbnail_path(src)) is not None]
+    for src, key in pairs:
+        try:
+            cache_dimensions(src, key)
+        except OSError:
+            pass
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for _ in pool.map(lambda pair: build_thumbnail(*pair), pairs):
+            pass
+    if gc_due():
+        collect_old_previews({name for _, key in pairs for name in (key.name, key.with_suffix(".json").name)})
+    return 0
+
+
+def start_warmer(mode: str) -> bool:
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    with (CACHE_ROOT / "warm.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fd = lock.fileno()
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--warm-cache", str(fd), mode],
+            pass_fds=(fd,), start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    return True
+
+
+def cached_dimensions(key: Path) -> tuple[int, int] | None:
+    try:
+        size = json.loads(key.with_suffix(".json").read_text(encoding="utf-8"))
+        if isinstance(size, list) and len(size) == 2 and all(type(n) is int and n > 0 for n in size):
+            return tuple(size)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def fits_screen(size: tuple[int, int] | None) -> bool:
+    if size is None or min(size) <= 0:
+        return False
+    width, height = size
+    target_w, target_h = FIT_SIZE
+    scale = max(target_w / width, target_h / height)
+    kept = target_w * target_h / (width * height * scale**2)
+    return scale <= 1.25 and kept >= 0.72
 
 
 def rofi_binary() -> str | None:
@@ -369,12 +345,94 @@ def build_payload(
         label = labels.get(image, image.name)
         if is_current(image, current):
             label = "● " + label
-        line = label.encode("utf-8", "replace")
+        line = display_name(label).encode("utf-8", "replace")
         thumb = thumbs.get(image)
-        if thumb:
-            line += b"\0icon\x1f" + str(thumb).encode()
+        line += b"\0icon\x1f" + (os.fsencode(thumb) if thumb else b"image-x-generic")
         chunks.append(line + b"\n")
     return b"".join(chunks)
+
+
+def display_name(text: str) -> str:
+    # Filenames can contain newlines and Rofi's metadata control characters.
+    return re.sub(r"[\x00-\x1f\x7f]", "?", text)
+
+
+def fit_options() -> dict[str, bool]:
+    try:
+        data = json.loads((CACHE_ROOT / "fit.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {mode: isinstance(data, dict) and data.get(mode) is True for mode in LIBRARY_DIRS}
+
+
+def save_fit_options(options: dict[str, bool]) -> None:
+    CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=CACHE_ROOT, mode="w", encoding="utf-8",
+                                     delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(options, handle)
+            handle.close()
+            temporary.replace(CACHE_ROOT / "fit.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def archive_image(path: Path, expected: os.stat_result) -> Path:
+    # A row shown in lockscreen mode may belong to the desktop library.
+    if path.parent not in LIBRARY_DIRS.values():
+        raise OSError("Файл не входит в библиотеку обоев.")
+    with library_lock(2):
+        actual = path.lstat()
+        if not stat.S_ISREG(actual.st_mode) or not os.path.samestat(actual, expected) or (
+            actual.st_mtime_ns, actual.st_size
+        ) != (expected.st_mtime_ns, expected.st_size):
+            raise OSError("Файл изменился после выбора или является ссылкой.")
+        for link in CURRENT_LINKS.values():
+            try:
+                active = link.stat()
+            except FileNotFoundError:
+                continue
+            if os.path.samestat(actual, active):
+                raise OSError("Нельзя архивировать активные обои рабочего стола или блокировки.")
+
+        key = thumbnail_path(path)
+        archive = path.parent / ".archive"
+        archive.mkdir(mode=0o700, exist_ok=True)
+        if archive.is_symlink():
+            raise OSError("Каталог архива не должен быть ссылкой.")
+        # A private, unique destination guarantees we never replace another
+        # file, even when names are identical.
+        entry = Path(tempfile.mkdtemp(prefix="item-", dir=archive))
+        target = entry / path.name
+        try:
+            path.rename(target)
+        except OSError:
+            entry.rmdir()
+            raise
+        if key is not None:
+            for cached in (key, key.with_suffix(".json"), key.with_suffix(".jpg")):
+                try:
+                    cached.unlink(missing_ok=True)
+                except OSError:
+                    pass  # An archived file remains archived if cache cleanup fails.
+        return target
+
+
+def confirm_archive(path: Path) -> bool:
+    rofi = rofi_binary()
+    if not rofi:
+        return False
+    info = html.escape(f"{display_name(path.name)}\nИз: {display_name(str(path.parent))}")
+    try:
+        result = subprocess.run(
+            [rofi, "-dmenu", "-no-custom", "-no-auto-select", "-no-history", "-format", "i",
+             "-p", "Архивация", "-mesg", info],
+            input="Отмена\nВ архив\n", stdout=subprocess.PIPE, text=True, check=False,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "1"
 
 
 def wallpaper_command() -> list[str] | None:
@@ -412,6 +470,8 @@ def pick(
     thumbs: dict[Path, Path | None],
     current: str | None,
     selected_row: int | None,
+    only_fit: bool,
+    print_only: bool,
 ) -> tuple[str, int | None]:
     """Run the rofi grid. Returns (action, index) with action apply/preview/switch."""
     rofi = rofi_binary()
@@ -419,18 +479,13 @@ def pick(
         notify("Wallpaper picker", "rofi is not installed", 5000)
         return "", None
     payload = build_payload(images, labels, thumbs, current)
-    width, height, columns, lines, icon = grid_layout(len(images), screen_size())
-    theme = (
-        GRID_THEME.replace("width: 1600px;", f"width: {width}px;")
-        .replace("height: 1100px;", f"height: {height}px;")
-        .replace("columns: 4;", f"columns: {columns};")
-        .replace("lines: 3;", f"lines: {lines};")
-        .replace("size: 260px;", f"size: {icon}px;")
-    )
+    if not payload:
+        payload = "Нет подходящих изображений · Alt+R — обновить\n".encode()
     other = "lockscreen" if mode == "desktop" else "desktop"
     message = (
-        f"Enter — apply    Alt+V — preview    "
-        f"Alt+L — switch to {other}    Esc — cancel"
+        f"Enter — {'выбрать' if print_only else 'применить'}   Alt+V — превью   "
+        f"Alt+L — {other}   Alt+S — под экран 2560×1600: {'вкл' if only_fit else 'выкл'}   "
+        f"Alt+R — обновить{'' if print_only else '   Alt+A — в архив'}"
     )
     command = [
         rofi,
@@ -438,10 +493,10 @@ def pick(
         "-i",
         "-no-history",
         "-no-custom",
-        "-auto-select",
+        "-no-auto-select",
         "-show-icons",
         "-format",
-        "s",
+        "i",
         "-p",
         MODE_TITLES[mode],
         "-mesg",
@@ -450,9 +505,15 @@ def pick(
         "Alt+v",
         "-kb-custom-2",
         "Alt+l",
-        "-theme-str",
-        theme,
+        "-kb-custom-3",
+        "Alt+s",
+        "-kb-custom-4",
+        "Alt+r",
     ]
+    if images:
+        command += grid_args(len(images))
+    if not print_only:
+        command += ["-kb-custom-5", "Alt+a"]
     # Only restore the cursor after a preview. Passing -selected-row on a fresh
     # open makes rofi keep that row number while filtering, so typing a file name
     # could silently apply the last match instead of the one under the cursor.
@@ -468,44 +529,58 @@ def pick(
     except OSError as exc:
         notify("Wallpaper picker", f"cannot start rofi: {exc}", 5000)
         return "", None
-    raw = result.stdout.decode("utf-8", "replace").strip()
-    index = None
-    if raw:
-        for candidate, image in enumerate(images):
-            label = labels.get(image, image.name)
-            if is_current(image, current):
-                label = "● " + label
-            if raw == label:
-                index = candidate
-                break
-    if result.returncode == 0 and index is not None:
-        return "apply", index
-    if result.returncode == 10:
-        return "preview", index
-    if result.returncode == 11:
-        return "switch", None
-    return "", None
-
-
-def no_images_message(mode: str) -> str:
-    if mode == "lockscreen":
-        return (
-            f"No images in {LIBRARY_DIRS['lockscreen']} "
-            f"or {LIBRARY_DIRS['desktop']}"
-        )
-    return f"No images in {LIBRARY_DIRS[mode]}"
+    raw = result.stdout.strip()
+    index = int(raw) if raw.isdigit() and len(raw) <= 10 else -1
+    action = {0: "apply", 10: "preview", 11: "switch", 12: "fit",
+              13: "refresh", 14: "archive" if not print_only else ""}.get(result.returncode, "")
+    if action in {"switch", "fit", "refresh"}:
+        return action, None
+    return (action, index) if 0 <= index < len(images) else ("", None)
 
 
 def load_mode(
-    mode: str,
-) -> tuple[Path, list[Path], dict[Path, str], dict[Path, Path | None], str | None]:
+    mode: str, only_fit: bool,
+) -> tuple[list[Path], dict[Path, str], dict[Path, Path | None], str | None]:
     root = LIBRARY_DIRS[mode]
     extra = LIBRARY_DIRS["desktop"] if mode == "lockscreen" else None
     images, labels = find_images(root, extra)
-    return root, images, labels, build_thumbnails(images), current_wallpaper(mode)
+    visible = []
+    thumbs = {}
+    pending = gc_due()
+    deadline = time.monotonic() + META_BUDGET
+    for image in images:
+        key = thumbnail_path(image)
+        has_thumb = key is not None and has_thumbnail(key)
+        if key and (not has_thumb or not key.with_suffix(".json").is_file()):
+            pending = True
+        # For fit mode only known sizes qualify; reading sidecars is cheap and
+        # cannot trigger any decoding. Outside fit mode prioritize startup.
+        size = cached_dimensions(key) if key and (only_fit or time.monotonic() < deadline) else None
+        if only_fit and not fits_screen(size):
+            continue
+        visible.append(image)
+        if size:
+            w, h = size
+            labels[image] += f" · {w}×{h}" + (" · портрет" if h > w else "")
+        else:
+            labels[image] += " · размер неизвестен"
+        if has_thumb:
+            thumbs[image] = key
+        elif key and has_thumbnail(legacy := key.with_suffix(".jpg")):
+            # Keep warm previews visible while the worker rebuilds them with alpha.
+            thumbs[image] = legacy
+    if pending:
+        try:
+            start_warmer(mode)
+        except OSError:
+            pass  # The picker still works if the cache is not writable.
+    return visible, labels, thumbs, current_wallpaper(mode)
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[1] == "--warm-cache" and argv[3] in LIBRARY_DIRS:
+        with os.fdopen(int(argv[2]), "rb"):
+            return warm_cache(int(argv[2]), argv[3])
     print_only = "--print" in argv[1:]
     mode = "lockscreen" if any(
         arg in {"--lockscreen", "--lock"} for arg in argv[1:]
@@ -518,29 +593,26 @@ def main(argv: list[str]) -> int:
     except OSError:
         return 0  # another picker is already open
 
-    root, images, labels, thumbs, current = load_mode(mode)
-    if not images:
-        notify(
-            "Wallpaper picker",
-            no_images_message(mode),
-            5000,
-        )
-        return 0
-
+    options = fit_options()
     selected: int | None = None
     while True:
-        action, index = pick(mode, images, labels, thumbs, current, selected)
+        images, labels, thumbs, current = load_mode(mode, options[mode])
+        action, index = pick(mode, images, labels, thumbs, current, selected,
+                             options[mode], print_only)
         if action == "switch":
             mode = "lockscreen" if mode == "desktop" else "desktop"
-            root, images, labels, thumbs, current = load_mode(mode)
             selected = None
-            if not images:
-                notify(
-                    "Wallpaper picker",
-                    no_images_message(mode),
-                    5000,
-                )
-                return 0
+            continue
+        if action == "fit":
+            options[mode] = not options[mode]
+            try:
+                save_fit_options(options)
+            except OSError:
+                pass  # The filter still works for this picker invocation.
+            selected = None
+            continue
+        if action == "refresh":
+            selected = None
             continue
         if not action or index is None:
             return 0
@@ -548,6 +620,16 @@ def main(argv: list[str]) -> int:
         image = images[index]
         if action == "preview":
             preview(image)
+            continue
+        if action == "archive" and not print_only:
+            try:
+                expected = image.lstat()
+                if confirm_archive(image):
+                    stored = archive_image(image, expected)
+                    notify("Обои перемещены в архив", str(stored))
+            except OSError as exc:
+                notify("Не удалось архивировать", str(exc), 5000)
+            selected = None
             continue
         if print_only:
             print(image)

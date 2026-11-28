@@ -34,7 +34,8 @@
 #
 #   random_wallpaper                    pick a random desktop wallpaper
 #   random_wallpaper --set PATH         apply an explicit desktop wallpaper
-#   random_wallpaper --cache-all        (re)build the desktop cache list
+#   random_wallpaper --cache-all        rebuild the desktop list and warm the current lockscreen
+#   random_wallpaper --lockscreen --cache-all    render the lockscreen library
 #   random_wallpaper --lockscreen       pick a random lock screen wallpaper
 #   random_wallpaper --set PATH --lockscreen
 #                                       set the lock screen wallpaper
@@ -193,14 +194,13 @@ screen_geometry() {
 import_wallpaper() {
     local src="$1" dir="$2"
     local real base target counter tmp duplicate=0
-    [ -f "$src" ] || { echo "no such wallpaper: $src" >&2; return 1; }
     mkdir -p "$dir"
 
     # Anime Wall, the picker, and a direct CLI call may import at the same
-    # time. Serialize only the library-copy section so two callers cannot
-    # choose the same collision suffix.
+    # time. The selector also takes this lock before archiving a source.
     exec 8>"$IMPORT_LOCK"
     flock -w 8 8 || return 1
+    [ -f "$src" ] || { echo "no such wallpaper: $src" >&2; return 1; }
     real=$(realpath -e -- "$src" 2>/dev/null || printf '%s' "$src")
 
     # Already in the library (possibly reached through a symlink): nothing to do.
@@ -266,13 +266,15 @@ write_fehbg() {
     mv "$tmp" "$HOME/.fehbg"
 }
 
-apply_desktop() {
+apply_desktop() (
     local source="$1" cache
+    exec 8>"$IMPORT_LOCK"
+    flock -w 8 8 && [ -f "$source" ] || return 1
     cache=$(cache_wallpaper "$source" "$SCREEN_W" "$SCREEN_H")
-    timeout -k 1 5 feh --no-fehbg --bg-fill "$cache" 9>&- || return 1
+    timeout -k 1 5 feh --no-fehbg --bg-fill "$cache" 8>&- 9>&- || return 1
     write_fehbg "$cache" || return 1
     update_symlink "$source" "$DESKTOP_LINK" || return 1
-}
+)
 
 queue_theme() {
     # Publish while the image worker still owns the lock. apply.py follows the
@@ -281,9 +283,17 @@ queue_theme() {
         >/dev/null 2>&1 &
 }
 
-apply_lockscreen() {
+apply_lockscreen() (
     local source="$1"
+    exec 8>"$IMPORT_LOCK"
+    flock -w 8 8 && [ -f "$source" ] || return 1
     update_symlink "$source" "$LOCKSCREEN_LINK"
+)
+
+render_lockscreen() {
+    local script="${BASH_SOURCE[0]}"
+    [[ "$script" == */* ]] || script="./$script"
+    "${script%/*}/lockscreen-render" "$@"
 }
 
 publish_wallpaper() {
@@ -315,15 +325,15 @@ pick_wall() {
 }
 
 # ---------------------------------------------------------------------------
-# Lock screen: one atomic symlink, no palette and no desktop worker involved.
+# Lock screen: an atomic symlink and a prepared PNG, no palette rebuild.
 # ---------------------------------------------------------------------------
 if [ "$MODE" = "lockscreen" ]; then
     lock_wall=""
     if [ "$ACTION" = "set" ]; then
         lock_wall=$(import_wallpaper "$EXPLICIT" "$LOCKSCREEN_DIR")
     elif [ "$ACTION" = "cache" ]; then
-        echo "nothing to cache for the lock screen" >&2
-        exit 0
+        render_lockscreen render-all "$LOCKSCREEN_DIR"
+        exit
     else
         mapfile -d '' -t lock_walls < <(find_wallpapers "$LOCKSCREEN_DIR")
         [ "${#lock_walls[@]}" -gt 0 ] || {
@@ -333,6 +343,8 @@ if [ "$MODE" = "lockscreen" ]; then
         lock_wall="${lock_walls[RANDOM % ${#lock_walls[@]}]}"
     fi
     apply_lockscreen "$lock_wall"
+    render_lockscreen render "$lock_wall" ||
+        printf '%s\n' "Lockscreen cache unavailable; the locker will use a plain background." >&2
     dbg "lockscreen -> $lock_wall"
     exit 0
 fi
@@ -344,6 +356,10 @@ case "$ACTION" in
     cache)
         screen_geometry
         build_list
+        if [ -f "$LOCKSCREEN_LINK" ]; then
+            render_lockscreen render "$LOCKSCREEN_LINK" ||
+                printf '%s\n' "Could not warm the current lockscreen cache." >&2
+        fi
         exit 0
         ;;
     set)

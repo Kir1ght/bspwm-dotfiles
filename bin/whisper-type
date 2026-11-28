@@ -1,70 +1,455 @@
-#!/usr/bin/env bash
+#!/usr/bin/env python3
+"""X11 dictation. Press the same or the other mode key to finish recording."""
 
-PID_FILE="/tmp/whisper_rec.pid"
-AUDIO_FILE="/tmp/whisper_input.wav"
+from __future__ import annotations
 
-# Serialise the record/stop state machine. Without this, a double press could
-# start a new recording while the previous transcription was still running and
-# then delete the new audio file at the end.
-exec 9>"${XDG_RUNTIME_DIR:-/tmp}/whisper-type.lock"
-flock -n 9 || exit 0
-MODEL="$HOME/.local/share/whisper/ggml-small.bin"
-[ ! -f "$MODEL" ] && MODEL="$HOME/.local/share/whisper-models/ggml-small.bin"
+import argparse
+from array import array
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import wave
 
-export CUDA_VISIBLE_DEVICES=""
 
-if command -v whisper-cli >/dev/null 2>&1; then
-    WHISPER_BIN="whisper-cli"
-elif command -v whisper-cpp >/dev/null 2>&1; then
-    WHISPER_BIN="whisper-cpp"
-else
-    WHISPER_BIN="whisper"
-fi
-
-# Промпт, который помогает мелкой модели не путать сленг и контекст чата
-CHAT_PROMPT="Разговорный чат, живая речь, сленг, дискорд, телеграм, че как, го, ща, лол, имба, хз, всм, пж, кст, типа, короче."
-
-# Whisper sometimes writes a Latin look-alike inside a Cyrillic word
-# ("привeт"); fix such homoglyphs before typing.
-HOMOGLYPHS="$HOME/.local/bin/fix-homoglyphs.py"
-normalize() {
-    if [ -f "$HOMOGLYPHS" ] && command -v python3 >/dev/null 2>&1; then
-        python3 "$HOMOGLYPHS"
-    else
-        cat
-    fi
+MODELS = {
+    "gpu": "Systran/faster-whisper-large-v3",
+    "cpu": "Systran/faster-whisper-small",
 }
+LIMIT = {"gpu": 75, "cpu": 150}
+RECORD_LIMIT = 75
+RATE = 16000
+SILENCE_RMS = 30
+TERMINALS = {
+    "alacritty", "kitty", "wezterm", "org.wezfurlong.wezterm",
+    "gnome-terminal", "gnome-terminal-server", "org.gnome.terminal",
+    "konsole", "org.kde.konsole", "xfce4-terminal", "lxterminal", "tilix",
+    "com.gexperts.tilix", "terminator", "foot", "ghostty", "com.mitchellh.ghostty",
+}
+PRIMARY_TERMINALS = {"xterm", "uxterm", "urxvt", "rxvt"}
+TEXT_TARGETS = {
+    b"TARGETS", b"TIMESTAMP", b"MULTIPLE", b"SAVE_TARGETS",
+    b"UTF8_STRING", b"TEXT", b"STRING", b"COMPOUND_TEXT",
+    b"text/plain", b"text/plain;charset=utf-8",
+}
+interrupted = 0
 
-if [ -f "$PID_FILE" ]; then
-    REC_PID=$(cat "$PID_FILE")
-    kill "$REC_PID" 2>/dev/null
-    rm -f "$PID_FILE"
 
-    [ ! -f "$AUDIO_FILE" ] && exit 1
+class DictationError(Exception):
+    pass
 
-    notify-send -a "Whisper" -i audio-input-microphone "Fast..." -t 600
 
-    # Молниеносная маленькая модель + промпт для контекста
-    TEXT=$(nice -n -15 $WHISPER_BIN \
-        -m "$MODEL" \
-        -f "$AUDIO_FILE" \
-        -l ru \
-        -ng \
-        -bs 1 -bo 1 \
-        -t $(nproc) \
-        --no-timestamps \
-        --prompt "$CHAT_PROMPT" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '\n' ' ' | sed 's/  */ /g' | normalize)
+class Cancelled(Exception):
+    pass
 
-    if [ -n "$TEXT" ]; then
-        xdotool type --clearmodifiers "$TEXT "
-    fi
 
-    rm -f "$AUDIO_FILE"
-else
-    rm -f "$AUDIO_FILE"
-    # Do not leak the lock fd into the long-lived recorder: the stop press
-    # must still be able to acquire it while this process has exited.
-    rec -q -c 1 -r 16000 "$AUDIO_FILE" 9>&- &
-    echo $! > "$PID_FILE"
-    notify-send -a "Whisper" -i media-record "Listening..." -t 500
-fi
+def on_signal(signum, _frame):
+    # Do not throw in Popen itself; the handler only marks work for cleanup.
+    global interrupted
+    interrupted = signum
+
+
+def check_cancelled():
+    if interrupted:
+        raise Cancelled
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "whisper"
+
+
+@contextmanager
+def child(argv, **kwargs):
+    # Own the process group; never read a PID from a file or kill by name.
+    check_cancelled()
+    proc = subprocess.Popen(argv, start_new_session=True, **kwargs)
+    try:
+        yield proc
+    finally:
+        try:
+            if proc.poll() is None:
+                signal_child(proc, signal.SIGTERM)
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    signal_child(proc, signal.SIGKILL)
+                    proc.wait(timeout=2)
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+
+def signal_child(proc, signum):
+    try:
+        os.killpg(proc.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+def bounded(argv, seconds, *, data=None, capture=True, env=None):
+    with child(argv, stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+               stderr=subprocess.PIPE if capture else subprocess.DEVNULL, env=env) as proc:
+        deadline = time.monotonic() + seconds
+        while True:
+            check_cancelled()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv[0], seconds)
+            try:
+                out, err = proc.communicate(data, timeout=min(remaining, 0.2))
+                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                data = None  # communicate() keeps its original input and pipe offsets
+
+
+def notify(mode, message, *, error=False):
+    title = f"Whisper · {'GPU / CUDA' if mode == 'gpu' else 'CPU'}"
+    print(f"{title}: {message}", file=sys.stderr, flush=True)
+    if shutil.which("notify-send"):
+        try:
+            bounded(["notify-send", "-a", "Whisper", "-u", "critical" if error else "normal",
+                     "-t", "6000" if error else "2500", title, message], 1, capture=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+
+def run_dir():
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
+    path = base / "whisper-dictation"
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise DictationError(f"Каталог записи должен быть приватным (0700): {path}")
+    return path
+
+
+def request_stop(path):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.settimeout(0.2)
+            client.sendto(b"stop", str(path))
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def require_tools(*names):
+    missing = [name for name in names if not shutil.which(name)]
+    if missing:
+        raise DictationError("Не найдены команды: " + ", ".join(missing))
+
+
+def validate_wav(path):
+    try:
+        with wave.open(str(path), "rb") as recording:
+            frames = recording.getnframes()
+            if (recording.getframerate(), recording.getnchannels(), recording.getsampwidth(),
+                    recording.getcomptype()) != (RATE, 1, 2, "NONE"):
+                raise DictationError("Нужен WAV PCM 16 бит, 16 кГц, моно.")
+            if not RATE // 5 <= frames <= RATE * (RECORD_LIMIT + 1):
+                raise DictationError("Нет записи или она слишком короткая/длинная.")
+            raw = recording.readframes(frames)
+            if len(raw) != frames * 2:
+                raise DictationError("Запись оборвалась: WAV не дописан.")
+    except (OSError, EOFError, wave.Error) as exc:
+        raise DictationError(f"Не удалось прочитать WAV: {exc}") from exc
+
+    samples = array("h", raw)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    # Remove the DC component so a stuck microphone does not count as audio.
+    mean = sum(samples) / frames
+    power = sum(sample * sample for sample in samples) / frames - mean**2
+    if power < SILENCE_RMS**2:
+        raise DictationError("В записи тишина. Проверь микрофон и уровень входа.")
+    return samples
+
+
+def capture(mode, audio, control):
+    argv = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "pulse", "-i", "default", "-t", str(RECORD_LIMIT),
+            "-ac", "1", "-ar", str(RATE), "-c:a", "pcm_s16le", str(audio)]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
+            server.bind(str(control))
+            server.settimeout(0.15)
+            with audio.with_suffix(".log").open("w+b") as log, child(
+                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log) as proc:
+                deadline = time.monotonic() + RECORD_LIMIT + 1
+                notify(mode, "Запись… Нажми хоткей ещё раз, чтобы закончить.")
+                stopping = False
+                while proc.poll() is None:
+                    check_cancelled()
+                    try:
+                        stopping = server.recv(32) == b"stop"
+                    except socket.timeout:
+                        pass
+                    if stopping or time.monotonic() >= deadline:
+                        if not stopping:
+                            raise DictationError("Таймаут записи: аудиопоток не завершился.")
+                        signal_child(proc, signal.SIGINT)  # ffmpeg writes the WAV trailer
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired as exc:
+                            raise DictationError("Таймаут завершения записи.") from exc
+                        break
+                if proc.returncode != 0 and not (stopping and proc.returncode in (255, -signal.SIGINT)):
+                    log.seek(max(0, log.tell() - 1000))
+                    detail = log.read().decode("utf-8", "replace").strip()
+                    raise DictationError(f"Сбой записи (ffmpeg {proc.returncode}). {detail}")
+    finally:
+        control.unlink(missing_ok=True)
+    validate_wav(audio)
+
+
+def worker_env(mode, python):
+    env = dict(os.environ, HF_HUB_OFFLINE="1", PYTHONUTF8="1")
+    if mode == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    else:
+        # CUDA 12 + cuDNN 9 from the isolated venv, not the system CUDA toolkit.
+        libraries = sorted(python.parent.parent.glob("lib/python*/site-packages/nvidia/*/lib"))
+        paths = [str(path) for path in libraries]
+        if env.get("LD_LIBRARY_PATH"):
+            paths.append(env["LD_LIBRARY_PATH"])
+        if paths:
+            env["LD_LIBRARY_PATH"] = ":".join(paths)
+    return env
+
+
+def engine_python():
+    python = data_dir() / "venv/bin/python"
+    if not os.access(python, os.X_OK):
+        raise DictationError("Нет окружения faster-whisper. Запусти bin/whisper-setup из репозитория.")
+    return python
+
+
+def cuda_devices():
+    import ctypes
+    import ctranslate2
+
+    count = ctranslate2.get_cuda_device_count()
+    if not count or "float16" not in ctranslate2.get_supported_compute_types("cuda"):
+        raise DictationError("CTranslate2 не видит CUDA-устройство с FP16.")
+    ctypes.CDLL("libcublas.so.12")
+    ctypes.CDLL("libcudnn.so.9")
+    return count
+
+
+def engine_audio(path):
+    import numpy as np
+
+    # The recorder already produces 16 kHz mono PCM. Passing samples directly
+    # avoids a second decode and the PyAV file-opening API.
+    return np.asarray(validate_wav(Path(path)), dtype=np.float32) / 32768.0
+
+
+def engine_cli(args):
+    """Only this subprocess imports the inference libraries."""
+    task, mode, *rest = args
+    if mode == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""  # also protect direct worker invocations
+    if task == "prepare":
+        from faster_whisper.utils import download_model
+        for backend in (["cpu", "gpu"] if mode == "gpu" else ["cpu"]):
+            download_model(MODELS[backend], cache_dir=str(data_dir() / "models"))
+        return
+    if task == "probe":
+        print(f"CUDA devices: {cuda_devices()}; float16 OK")
+        return
+
+    if mode == "gpu":
+        cuda_devices()
+    from faster_whisper import WhisperModel
+    model = WhisperModel(MODELS[mode], device="cuda" if mode == "gpu" else "cpu",
+                         compute_type="float16" if mode == "gpu" else "int8",
+                         cpu_threads=min(4, os.cpu_count() or 1), num_workers=1,
+                         download_root=str(data_dir() / "models"), local_files_only=True)
+    audio, language = rest
+    automatic = language == "auto"
+    segments, _ = model.transcribe(engine_audio(audio), task="transcribe",
+                                   beam_size=5 if mode == "gpu" else 1,
+                                   language=None if automatic else language,
+                                   multilingual=automatic, vad_filter=True)
+    # Consume the lazy generator inside the timed process; preserve its text.
+    sys.stdout.write("".join(segment.text for segment in segments).strip())
+
+
+def transcribe(mode, audio, python, language):
+    modes = ("gpu", "cpu") if mode == "gpu" else ("cpu",)
+    for backend in modes:
+        notify(backend, "Распознавание…")
+        try:
+            result = bounded([str(python), str(Path(__file__).resolve()), "--engine", "transcribe",
+                              backend, str(audio), language], LIMIT[backend], env=worker_env(backend, python))
+            if result.returncode == 0:
+                return backend, result.stdout.decode("utf-8").strip()
+            error = result.stderr.decode("utf-8", "replace").strip()
+            if error:
+                print(error, file=sys.stderr)
+            detail = error.splitlines()[-1] if error else f"код {result.returncode}"
+        except subprocess.TimeoutExpired:
+            detail = f"таймаут распознавания ({LIMIT[backend]} с)"
+        except OSError as exc:
+            detail = str(exc)
+        if backend == "gpu":
+            notify(backend, f"Переход на CPU: {detail[:250]}")
+        else:
+            raise DictationError(f"Распознавание на CPU не удалось: {detail[:300]}")
+
+
+def xread(argv):
+    try:
+        result = bounded(argv, 1)
+        return result.stdout if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def xwrite(selection, data):
+    # xclip daemonizes to own the selection; explicitly close inherited pipes.
+    result = bounded(["xclip", "-selection", selection, "-in", "-target", "UTF8_STRING", "-silent"],
+                     2, data=data, capture=False)
+    if result.returncode:
+        raise DictationError(f"xclip не смог заполнить {selection}.")
+
+
+def xselection(selection, target):
+    return xread(["xclip", "-selection", selection, "-out", "-target", target])
+
+
+def plain_clipboard(selection):
+    targets = xselection(selection, "TARGETS")
+    if not targets or not set(targets.splitlines()) <= TEXT_TARGETS:
+        return None  # don't overwrite rich clipboard data on a best-effort restore
+    return xselection(selection, "UTF8_STRING")
+
+
+def active_window():
+    output = xread(["xdotool", "getactivewindow"])
+    return output.strip().decode("ascii") if output and output.strip().isdigit() else None
+
+
+def paste_method(window):
+    value = xread(["xprop", "-id", window, "WM_CLASS"]) or b""
+    classes = {name.lower() for name in re.findall(r'"([^"]+)"', value.decode("utf-8", "replace"))}
+    if classes & PRIMARY_TERMINALS:
+        return "insert"
+    return "terminal" if classes & TERMINALS else "regular"
+
+
+def paste(text, window, method, restore):
+    data = text.encode("utf-8")
+    can_paste = method != "clipboard" and window and active_window() == window
+    if can_paste and method == "auto":
+        method = paste_method(window)
+    selections = ["clipboard", "primary"] if can_paste and method == "insert" else ["clipboard"]
+    previous = {selection: plain_clipboard(selection) for selection in selections} if can_paste and restore else {}
+    for selection in selections:
+        xwrite(selection, data)
+
+    if not can_paste or active_window() != window:
+        return False
+    key = {"regular": "ctrl+v", "terminal": "ctrl+shift+v", "insert": "shift+Insert"}[method]
+    try:
+        result = bounded(["xdotool", "key", "--clearmodifiers", key], 2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # still available for a manual paste
+    if result.returncode:
+        return False
+    if any(old is not None for old in previous.values()):
+        time.sleep(0.8)  # allow the application to read the selection first
+        for selection, old in previous.items():
+            if old is not None and xselection(selection, "UTF8_STRING") == data:
+                xwrite(selection, old)
+    return True
+
+
+def main(args):
+    mode = args.mode
+    language = args.language or "ru"
+    if mode == "cpu":
+        if args.check_gpu:
+            raise DictationError("--check-gpu нельзя запускать в режиме --cpu.")
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    if args.check_gpu:
+        python = engine_python()
+        result = bounded([str(python), str(Path(__file__).resolve()), "--engine", "probe", "gpu"],
+                         10, env=worker_env("gpu", python))
+        if result.returncode:
+            raise DictationError(result.stderr.decode("utf-8", "replace").strip().splitlines()[-1]
+                                 if result.stderr.strip() else "CUDA probe failed")
+        print(result.stdout.decode("utf-8").strip())
+        return
+
+    directory = run_dir()
+    control = directory / "stop"
+    with (directory / "lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args.paste_text or not request_stop(control):
+                notify(mode, "Диктовка уже занята. Дождись завершения обработки.")
+            return
+        control.unlink(missing_ok=True)
+        require_tools("xclip", "xdotool", "xprop")
+        window = active_window()
+        if args.paste_text:
+            if sys.stdin.isatty():
+                raise DictationError("Передай текст для --paste-text через stdin.")
+            text = sys.stdin.read()
+        else:
+            require_tools("ffmpeg")
+            python = engine_python()
+            with tempfile.TemporaryDirectory(prefix="audio-", dir=directory) as work:
+                audio = Path(work) / "input.wav"
+                capture(mode, audio, control)
+                mode, text = transcribe(mode, audio, python, language)
+        if not text.strip():
+            raise DictationError("Речь не распознана; буфер обмена не изменён.")
+        if paste(text, window, args.paste, args.restore_clipboard):
+            notify(mode, "Готово: отправлена команда вставки.")
+        else:
+            notify(mode, "Текст в буфере. Вставь вручную в нужное окно.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--engine"]:
+        engine_cli(sys.argv[2:])
+        raise SystemExit(0)
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--gpu", action="store_const", const="gpu", dest="mode", default="gpu")
+    modes.add_argument("--cpu", action="store_const", const="cpu", dest="mode")
+    parser.add_argument("--check-gpu", action="store_true", help="probe CUDA; can wake the dGPU")
+    parser.add_argument("--language", choices=("ru", "en", "auto"),
+                        help="dictation language (default: ru; use auto or en explicitly)")
+    parser.add_argument("--paste-text", action="store_true", help="test paste with text from stdin")
+    parser.add_argument("--paste", choices=("auto", "regular", "terminal", "insert", "clipboard"), default="auto")
+    parser.add_argument("--restore-clipboard", action="store_true", help="best-effort restore of old plain text")
+    options = parser.parse_args()
+    # Python equivalent of EXIT/INT/TERM traps: signal flag + context-managed
+    # child groups, files, socket and flock.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+    try:
+        main(options)
+    except Cancelled:
+        raise SystemExit(128 + interrupted)
+    except (DictationError, OSError, subprocess.TimeoutExpired) as exc:
+        try:
+            notify(options.mode, str(exc), error=True)
+        except Cancelled:
+            raise SystemExit(128 + interrupted) from None
+        raise SystemExit(1)

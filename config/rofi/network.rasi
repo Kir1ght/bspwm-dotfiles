@@ -1,0 +1,8 @@
+@import "shared.rasi"
+
+window {
+    width: calc(94% min 68ch);
+    font: "JetBrainsMono Nerd Font 14";
+}
+
+element { padding: 0.45em 0.65em; }

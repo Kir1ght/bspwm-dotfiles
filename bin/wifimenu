@@ -15,7 +15,7 @@ network_status=$(ps aux | grep NetworkManager | grep root)
 
 # If the service is not running
 if [ "$network_status" = "" ]; then
-	rofi -dmenu -password -p "Root Password: " | sudo -S NetworkManager
+	rofi -theme network.rasi -dmenu -password -p "Root Password: " | sudo -S NetworkManager
 fi
 
 # Starts a scan of available broadcasting SSIDs
@@ -45,7 +45,7 @@ if [ "$wifi_list" = "" ]; then
 	choose_options="$toggle"
 fi
 
-chosen_network=$(echo -e "$choose_options" | uniq -u | rofi -dmenu -i -selected-row 0 -p "$active_network" )
+chosen_network=$(echo -e "$choose_options" | uniq -u | rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$active_network" )
 chosen_id=$(echo "${chosen_network:3}" | xargs)
 
 # Parses the list of preconfigured connections to see if it already contains the chosen SSID. This speeds up the connection process
@@ -70,7 +70,7 @@ else
 
 		# Processing logic in connection information
 		wifi_details_options="$connection_info\n$DIVIDER\nChange password\nForget access point\nShare connection\n$BACK"
-		chosen="$(echo -e "$wifi_details_options" | uniq -u | rofi -dmenu -i -selected-row 0 -p "$chosen_id")"
+		chosen="$(echo -e "$wifi_details_options" | uniq -u | rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$chosen_id")"
 		echo $chosen
 
 		case "$chosen" in
@@ -78,7 +78,7 @@ else
 	            echo "No option chosen."
 	            ;;
 			"Change password")
-				new_password=$(rofi -dmenu -password -p "Password: ")
+				new_password=$(rofi -theme network.rasi -dmenu -password -p "Password: ")
 				nmcli con modify "$chosen_id" wifi-sec.psk "$new_password"
 				notify-send "The password for point '$chosen_id' has been changed."
 				;;
@@ -101,7 +101,7 @@ else
 		
 	else
 		if [[ "$chosen_network" =~ "" ]]; then
-			wifi_password=$(rofi -dmenu -password -p "Password: " )
+			wifi_password=$(rofi -theme network.rasi -dmenu -password -p "Password: " )
 		fi
 		nmcli device wifi connect "$chosen_id" password "$wifi_password" | grep "successfully" && notify-send "Connection Established" "$success_message"
 	fi

@@ -1,0 +1,12 @@
+@import "wallpaper.rasi"
+
+window { width: calc(94% min 116ch); }
+element { padding: 0.4em; spacing: 0.2em; }
+
+/* Rofi reserves a square slot by default. Keep this slot landscape-sized
+ * and align the image with its caption without cropping the preview. */
+element-icon { size: calc(17% min 7.25em); vertical-align: 1.0; }
+
+@media (max-height: 480px) {
+    element-icon { size: calc(17% min 6em); }
+}

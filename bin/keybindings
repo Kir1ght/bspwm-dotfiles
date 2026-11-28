@@ -19,5 +19,4 @@ awk '
         gsub(/[[:space:]]+/, " ", cmd)
         printf "%-42s  %s\n", keys, cmd
     }
-' "$SRC" | rofi -dmenu -i -p "Hotkeys" \
-    -theme-str 'window {width: 62%;} listview {lines: 22;}'
+' "$SRC" | rofi -dmenu -i -p "Hotkeys" -theme hotkeys.rasi

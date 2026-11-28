@@ -1,0 +1,74 @@
+/* The generated palette is the sole source of colors. */
+@import "theme.rasi"
+
+* {
+    background-color: transparent;
+    text-color: @fg-col;
+    border-color: @border-col;
+    highlight: bold;
+}
+
+window {
+    location: center;
+    anchor: center;
+    width: calc(92% min 64ch);
+    font: "JetBrainsMono Nerd Font 11";
+    transparency: "real";
+    background-color: var(bg-glass, @bg-col);
+    border: 1px;
+    border-radius: 12px;
+}
+
+mainbox {
+    children: [ inputbar, message, listview ];
+    padding: 0.75em;
+    spacing: 0.45em;
+}
+
+inputbar {
+    children: [ prompt, entry ];
+    background-color: @bg-col-light;
+    border-radius: 8px;
+    spacing: 0.65em;
+    padding: 0.45em 0.65em;
+}
+
+prompt { text-color: @blue; }
+entry { placeholder: "Search…"; placeholder-color: @grey; }
+message { padding: 0.15em 0.3em; }
+textbox { text-color: @fg-col; }
+
+listview {
+    columns: 1;
+    lines: 9;
+    spacing: 0.25em;
+    fixed-height: false;
+    dynamic: true;
+    scrollbar: false;
+}
+
+element {
+    children: [ element-icon, element-text ];
+    padding: 0.35em 0.55em;
+    spacing: 0.45em;
+    border-radius: 8px;
+}
+
+element normal.active, element alternate.active { text-color: @blue; }
+element normal.urgent, element alternate.urgent { text-color: @fg-col2; }
+
+element selected {
+    background-color: @selected-col;
+    text-color: @blue;
+}
+
+element-icon { size: 1.15em; vertical-align: 0.5; }
+element-text { text-color: inherit; vertical-align: 0.5; }
+
+@media (enabled: DMENU) {
+    element-icon { enabled: var(dmenu-icons, false); }
+}
+
+@media (max-height: 500px) {
+    listview { lines: 6; }
+}
