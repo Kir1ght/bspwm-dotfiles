@@ -194,6 +194,18 @@ and `noto-fonts-cjk`.
 |:---:|:---:|
 | <img src="Images/fastfetch.png" alt="Fastfetch with ANSI art" width="620"> | <img src="Images/cava.png" alt="Cava" width="420"> |
 
+The desktop shot was taken on an empty workspace — nothing but the wallpaper
+and the Polybar:
+
+| Desktop | Battery popup |
+|:---:|:---:|
+| <img src="Images/desktop-clean.png" alt="Empty desktop with the Polybar" width="620"> | <img src="Images/battery-menu.png" alt="Battery popup: laptop, mouse and headset" width="240"> |
+
+The battery icon in each power profile — balanced (capacity ramp), performance
+(bolt) and power-saver (leaf):
+
+<img src="Images/polybar-profiles.png" alt="Battery icon in each power profile">
+
 Lock screen — [`Images/Wallpaper_lockscreen/lock_screen.png`](Images/Wallpaper_lockscreen/lock_screen.png).
 
 ## 🛠 Installation

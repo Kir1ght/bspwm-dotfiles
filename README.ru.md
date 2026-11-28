@@ -195,6 +195,17 @@ xrandr их вообще не видит.
 |:---:|:---:|
 | <img src="Images/fastfetch.png" alt="Fastfetch с ANSI-артом" width="620"> | <img src="Images/cava.png" alt="Cava" width="420"> |
 
+Снимок рабочего стола сделан на пустом столе — только обои и Polybar:
+
+| Рабочий стол | Меню батареи |
+|:---:|:---:|
+| <img src="Images/desktop-clean.png" alt="Пустой рабочий стол с Polybar" width="620"> | <img src="Images/battery-menu.png" alt="Меню батареи: ноутбук, мышь, гарнитура" width="240"> |
+
+Иконка батареи в каждом режиме питания — balanced (шкала заряда),
+performance (молния) и power-saver (листик):
+
+<img src="Images/polybar-profiles.png" alt="Иконка батареи в каждом режиме питания">
+
 Экран блокировки — [`Images/Wallpaper_lockscreen/lock_screen.png`](Images/Wallpaper_lockscreen/lock_screen.png).
 
 ## 🛠 Установка
