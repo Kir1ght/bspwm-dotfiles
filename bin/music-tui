@@ -2,12 +2,16 @@
 """music-tui — synchronized lyrics drawn as big block letters.
 
 Run `music-tui` from any terminal. A borderless window opens and shows the
-words being sung, one or two at a time, drawn as large white block glyphs in
-the style of terminal ASCII art. Nothing else is drawn: no track name, no
-hints, no second colour.
+words being sung, one or two at a time, drawn as large block glyphs in the
+style of terminal ASCII art. The phrase stays on screen like a karaoke line:
+the word being sung keeps the normal intensity while the others drop to the
+faint shade of the same colour, so the eye always knows where the voice is.
+Nothing else is drawn: no track name, no hints, no second colour.
 
 Lyrics come from lrclib.net (no account needed) and the position from any MPRIS
-player through playerctl, so it follows whatever is playing.
+player through playerctl, so it follows whatever is playing. Enhanced LRC
+(`<mm:ss.xx>` word stamps) is used when a lyric file carries it; otherwise the
+timing is estimated per syllable.
 """
 
 import bisect
@@ -63,6 +67,15 @@ REF_PX = 110
 # Default terminal colours: the theme decides the look.
 FOREGROUND = "\x1b[39m"
 LEVEL = 105
+# Word states of a karaoke phrase: laid back, and being sung. Nothing else in
+# the window changes colour — the other words only drop to the faint intensity
+# of the same foreground.
+STYLE_NONE, STYLE_DIM, STYLE_NOW = 0, 1, 2
+SGR_NORMAL = "\x1b[22m\x1b[39m"
+SGR_DIM = "\x1b[2m"
+# A pause shorter than this keeps the phrase on screen instead of flashing the
+# idle note between two lines.
+HOLD_GAP = 1.5
 # A half-block pixel is 1.33 times taller than a cell is wide, so the bitmap
 # needs that many more columns to keep the letters in proportion.
 PIXEL_ASPECT = 1.33
@@ -188,6 +201,119 @@ def art(text, columns, rows):
                 cells.append(" ")
         lines.append(" " * pad + "".join(cells) + tail)
     return lines
+
+
+@lru_cache(maxsize=16)
+def phrase_masks(text, columns, rows):
+    """Per-word pixel masks for a whole phrase, laid out on one shared baseline.
+
+    Every mask is as wide as the phrase, so the words keep their exact spacing
+    no matter which of them are lit; that lets the highlight move from word to
+    word without the letters shifting or changing size.
+    """
+    font, clean = typeface(text)
+    parts = clean.split()
+    if font is None or not parts:
+        return None
+
+    left, top, right, bottom = font.getbbox(clean, anchor="ls")
+    src_w, src_h = right - left, bottom - top
+    if src_w <= 0 or src_h <= 0:
+        return None
+    scale = min(
+        columns * 0.94 / (src_w * PIXEL_ASPECT), rows * 2 * 0.86 / src_h
+    )
+    dst_w = max(1, int(src_w * PIXEL_ASPECT * scale))
+    dst_h = max(1, int(src_h * scale))
+
+    space = font.getlength(" ")
+    offsets, cursor = [], 0.0
+    for part in parts:
+        offsets.append(cursor)
+        cursor += font.getlength(part) + space
+
+    masks = []
+    for part, offset in zip(parts, offsets):
+        canvas = Image.new("L", (src_w, src_h), 0)
+        ImageDraw.Draw(canvas).text(
+            (offset - left, -top), part, fill=255, font=font, anchor="ls"
+        )
+        canvas = canvas.resize((dst_w, dst_h), Image.LANCZOS)
+        pixels = canvas.load()
+        masks.append(
+            [
+                [pixels[x, y] > LEVEL for x in range(dst_w)]
+                for y in range(dst_h)
+            ]
+        )
+    return tuple(masks), dst_w, dst_h
+
+
+def styled_art(words, styles, columns, rows):
+    """The phrase as terminal rows, each word drawn in its own intensity.
+
+    `styles` holds one STYLE_* value per word, parallel to `words`.
+    """
+    packed = phrase_masks(" ".join(words), columns, rows)
+    if packed is None:
+        return []
+    masks, width, height = packed
+    if len(masks) != len(styles):
+        styles = (STYLE_NOW,) * len(masks)
+
+    # One style per pixel: the brightest word wins where two masks overlap.
+    paint = [[STYLE_NONE] * width for _ in range(height)]
+    for grid, style in zip(masks, styles):
+        if style == STYLE_NONE:
+            continue
+        for y in range(height):
+            painted, source = paint[y], grid[y]
+            for x, lit in enumerate(source):
+                if lit and style > painted[x]:
+                    painted[x] = style
+
+    pad = max(0, (columns - width) // 2)
+    tail = " " * max(0, columns - pad - width)
+    lines = []
+    for row in range(0, height, 2):
+        upper = paint[row]
+        lower = paint[row + 1] if row + 1 < height else None
+        text, current = [], STYLE_NONE
+        for x in range(width):
+            up = upper[x]
+            down = lower[x] if lower is not None else STYLE_NONE
+            if up and down:
+                glyph, style = "\u2588", max(up, down)
+            elif up:
+                glyph, style = "\u2580", up
+            elif down:
+                glyph, style = "\u2584", down
+            else:
+                glyph, style = " ", STYLE_NONE
+            if style != current and glyph != " ":
+                text.append(SGR_DIM if style == STYLE_DIM else SGR_NORMAL)
+                current = style
+            text.append(glyph)
+        if current != STYLE_NONE:
+            text.append(SGR_NORMAL)
+        lines.append(" " * pad + "".join(text) + tail)
+    return lines
+
+
+def styles_at(parts, position):
+    """STYLE_* value for every word of a group at `position`.
+
+    The whole phrase is always on screen, the way karaoke shows a line ahead of
+    the singer; the word being sung keeps the normal intensity while the others
+    drop to the faint shade. During a hold the last word stays lit, so the
+    phrase does not go dark before the next line.
+    """
+    if position < parts[0][0]:
+        return [STYLE_DIM] * len(parts)
+    current = max(i for i, part in enumerate(parts) if part[0] <= position)
+    return [
+        STYLE_NOW if i == current else STYLE_DIM for i in range(len(parts))
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -342,20 +468,63 @@ def fetch_synced(artist, title):
 
 
 STAMP = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\]")
+WORD_TAG = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>")
+WORD = re.compile(r"<(\d+):(\d+(?:\.\d+)?)>([^<]*)")
+OFFSET_TAG = re.compile(r"\[offset:\s*([+-]?\d+)\s*\]", re.I)
 
 
 def parse_lrc(text):
-    """LRC text -> [(seconds, line)] sorted by time."""
+    """LRC text -> [(seconds, line, [(seconds, word), ...])] sorted by time.
+
+    Enhanced LRC carries a timestamp before each word (`[00:12.34]<00:12.34>Hey
+    <00:12.90>you`); those are kept, so a file that has them is word-accurate.
+    Ordinary LRC leaves the word list empty and the timing is estimated later.
+    """
+    offset = OFFSET_TAG.search(text)
+    # LRC: a positive offset shows the lyrics sooner, so the timestamps move
+    # back.
+    offset = -int(offset[1]) / 1000 if offset else 0.0
     lines = []
     for raw in text.splitlines():
         stamps = STAMP.findall(raw)
         if not stamps:
             continue
-        lyric = STAMP.sub("", raw).strip()
+        body = WORD_TAG.sub(" ", STAMP.sub("", raw))
+        lyric = " ".join(body.split())
+        timed = [
+            (int(minutes) * 60 + float(seconds), word.strip())
+            for minutes, seconds, word in WORD.findall(raw)
+            if word.strip()
+        ]
+        base = int(stamps[0][0]) * 60 + float(stamps[0][1])
         for minutes, seconds in stamps:
-            lines.append((int(minutes) * 60 + float(seconds), lyric))
+            start = max(0.0, int(minutes) * 60 + float(seconds) + offset)
+            words = [
+                (max(0.0, moment + offset), word) for moment, word in timed
+            ]
+            if len(stamps) > 1:
+                # The same lyric is sung again later: move its words with it.
+                shift = start - (base + offset)
+                words = [(max(0.0, moment + shift), word) for moment, word in words]
+            lines.append((start, lyric, words))
     lines.sort(key=lambda item: item[0])
     return lines
+
+
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+CLOSING = "、。，．！？!?…」』）)】〉》"
+VOWELS = re.compile(r"[aeiouyаеёиоуыэюяáéíóúàèìòùäöüœæøåіїє]+", re.I)
+
+
+def syllables(text):
+    """Rough syllable count: one per vowel group, never zero.
+
+    Weighting word durations by syllables keeps long words on screen longer
+    than short ones, which lines up with how they are actually sung; counting
+    characters overestimates clusters of consonants.
+    """
+    return max(1, len(VOWELS.findall(text)))
+
 
 
 CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
@@ -397,30 +566,54 @@ def line_parts(text):
     return parts
 
 
+def estimated_parts(text, start, end):
+    """Split a line into word timings when the file has only line stamps."""
+    parts = line_parts(text)
+    if not parts:
+        return []
+    span = min(max(0.3, end - start), 0.6 + 0.9 * len(parts))
+    weights = [syllables(part) for part in parts]
+    total = sum(weights)
+    moment = start
+    out = []
+    for part, weight in zip(parts, weights):
+        step = span * weight / total
+        out.append((moment, moment + step, part))
+        moment += step
+    return out
+
+
+def stamped_parts(words, end):
+    """Word timings from enhanced LRC stamps, or [] when the line has none."""
+    if len(words) < 2:
+        return []
+    out = []
+    for index, (moment, word) in enumerate(words):
+        if index + 1 < len(words):
+            stop = words[index + 1][0]
+        else:
+            stop = min(moment + 1.2, max(moment + 0.05, end))
+        out.append((moment, max(moment + 0.05, stop), word))
+    return out
+
+
 def word_schedule(lines, duration):
     """[(start, end, word, line)] for the whole song.
 
-    lrclib gives one timestamp per line, so a line's duration is spread over
-    its words by length. The span is capped, otherwise a line followed by a
-    long instrumental gap would stretch its words and they would appear late.
+    A line's duration is either taken from the word stamps of enhanced LRC or
+    spread over its words by syllable count. It is capped, otherwise a line
+    followed by a long instrumental gap would stretch its words and they would
+    appear late.
     """
     words = []
-    for index, (start, text) in enumerate(lines):
+    for index, (start, text, stamps) in enumerate(lines):
         if index + 1 < len(lines):
             end = lines[index + 1][0]
         else:
             end = min(start + 6.0, duration or start + 6.0)
-        parts = line_parts(text)
-        if not parts:
-            continue
-        span = min(max(0.3, end - start), 0.6 + 0.9 * len(parts))
-        weights = [len(part) + 1 for part in parts]
-        total = sum(weights)
-        moment = start
-        for part, weight in zip(parts, weights):
-            step = span * weight / total
-            words.append((moment, moment + step, part, index))
-            moment += step
+        parts = stamped_parts(stamps, end) or estimated_parts(text, start, end)
+        for moment, stop, part in parts:
+            words.append((moment, stop, part, index))
     return words
 
 
@@ -428,15 +621,17 @@ PAIR_CHARS = 13
 
 
 def groups(words):
-    """[(start, end, text)] of what is shown at once.
+    """[(start, end, [(start, end, word), ...])] of what is shown at once.
 
-    Two short words are shown together, which reads better than a single word
-    flickering by. The grouping is fixed in advance, so the same moment of the
-    song always shows the same text: nothing can repeat or appear out of order,
-    and seeking backwards just works.
+    Two short words share a phrase, which reads better than a single word
+    flickering by, and the words are lit one by one inside it. The grouping is
+    fixed in advance, so the same moment of the song always shows the same
+    text: nothing can repeat or appear out of order, and seeking backwards just
+    works.
 
     Each group also carries when it stops being sung, so an instrumental gap
-    clears the screen instead of leaving the last word hanging there.
+    clears the screen. A pause shorter than HOLD_GAP is glued to the group
+    instead, otherwise the idle note flashed between every two lines.
     """
     out = []
     index = 0
@@ -449,12 +644,21 @@ def groups(words):
                 and not CJK.search(text)
                 and len(text) + len(following) + 1 <= PAIR_CHARS
             ):
-                out.append((start, words[index + 1][1], text + " " + following))
+                second = words[index + 1]
+                out.append(
+                    [start, second[1],
+                     [(start, end, text), second[:3]]]
+                )
                 index += 2
                 continue
-        out.append((start, end, text))
+        out.append([start, end, [(start, end, text)]])
         index += 1
-    return out
+
+    for position in range(len(out) - 1):
+        if 0 <= out[position + 1][0] - out[position][1] < HOLD_GAP:
+            out[position][1] = out[position + 1][0]
+    return [(start, end, tuple(parts)) for start, end, parts in out]
+
 
 
 class Lyrics:
@@ -566,11 +770,19 @@ def run():
 
             if state is None:
                 index = -1
+                styles = ()
                 frame = ("idle",)
             else:
                 lyrics.load(state["artist"], state["title"], state["duration"])
                 index = lyrics.at(state["position"])
-                frame = (index, state["title"], state["status"])
+                styles = ()
+                if index >= 0:
+                    styles = tuple(
+                        styles_at(lyrics.ready[0][index][2], state["position"])
+                    )
+                # The styles are part of the signature, so the highlight moves
+                # to the next word the moment it starts.
+                frame = (index, styles, state["title"], state["status"])
 
             rows, columns = terminal_size()
             if (rows, columns) != size:
@@ -584,7 +796,8 @@ def run():
             if frame != signature or resized["flag"] or now - painted >= 1.0:
                 lines = []
                 if index >= 0:
-                    lines = art(lyrics.ready[0][index][2], columns, rows)
+                    parts = [part[2] for part in lyrics.ready[0][index][2]]
+                    lines = styled_art(parts, styles, columns, rows)
                 if not lines:
                     lines = art("♪", columns, rows)
                 draw(lines, rows, columns)

@@ -172,8 +172,10 @@ Media keys work through `playerctl` with an `mpd` fallback.
 ### 🎵 Lyrics in the terminal
 
 Type `music-tui` in any terminal. A borderless floating window opens and shows
-the words being sung, one or two at a time, drawn as large block letters. Nothing
-else is drawn — no track name, no hints.
+the words being sung, one or two at a time, drawn as large block letters. The
+whole phrase stays on screen like a karaoke line: the word being sung is bright
+and the rest fades to the faint shade of the same foreground, so the eye always
+knows where the voice is. Nothing else is drawn — no track name, no hints.
 
 The letters are the real ExtraBold font rendered to pixels and printed as
 half-blocks, so they stay smooth and always fit the window. Latin and Cyrillic
@@ -182,7 +184,10 @@ terminal's own colours and background, so it matches the rest of the desktop.
 
 Lyrics come from [lrclib.net](https://lrclib.net) and the playback position from
 any MPRIS source through `playerctl` (browser, mpv, spotifyd, ncspot), so nothing
-needs to be logged in. Font size and window size are constants at the top of
+needs to be logged in. Enhanced LRC word stamps (`<00:12.34>`) are used when the
+file has them; otherwise every word's time is estimated by syllable count. A
+pause shorter than 1.5 s keeps the phrase on screen, and instrumental gaps show
+the note instead. Font size and window size are constants at the top of
 `bin/music-tui`.
 
 Needs `playerctl`, `python-pillow`, `python-fonttools`, the JetBrains Mono fonts

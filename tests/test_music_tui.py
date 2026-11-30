@@ -1,0 +1,179 @@
+"""Offline tests for the lyrics renderer: no player, network or X session."""
+import importlib.machinery
+import importlib.util
+import re
+import sys
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(ROOT / path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
+
+
+music = load("music_tui", "bin/music-tui")
+SGR = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def plain(line):
+    return SGR.sub("", line)
+
+
+class ParseLrcTest(unittest.TestCase):
+    def test_plain_lines(self):
+        rows = music.parse_lrc(
+            "[ar:Someone]\n[00:01.50]first line\n[00:04.00]second line\n"
+        )
+        self.assertEqual([row[0] for row in rows], [1.5, 4.0])
+        self.assertEqual([row[1] for row in rows], ["first line", "second line"])
+        self.assertEqual([row[2] for row in rows], [[], []])
+
+    def test_empty_stamp_is_a_boundary(self):
+        rows = music.parse_lrc("[00:01.00]sing\n[00:05.00]\n[00:09.00]again\n")
+        self.assertEqual([row[1] for row in rows], ["sing", "", "again"])
+
+    def test_word_stamps(self):
+        rows = music.parse_lrc(
+            "[00:10.00]<00:10.00>Hello <00:10.50>big <00:11.20>world\n"
+        )
+        self.assertEqual(rows[0][1], "Hello big world")
+        self.assertEqual(
+            [word for _, word in rows[0][2]], ["Hello", "big", "world"]
+        )
+        self.assertEqual([time for time, _ in rows[0][2]], [10.0, 10.5, 11.2])
+
+    def test_repeated_stamp_moves_its_word_timing(self):
+        rows = music.parse_lrc(
+            "[00:01.00][00:21.00]<00:01.00>la <00:01.40>la\n"
+        )
+        self.assertEqual([row[0] for row in rows], [1.0, 21.0])
+        self.assertEqual([time for time, _ in rows[1][2]], [21.0, 21.4])
+
+    def test_positive_offset_shows_lyrics_earlier(self):
+        rows = music.parse_lrc("[offset:+500]\n[00:10.00]<00:10.00>word\n")
+        self.assertAlmostEqual(rows[0][0], 9.5)
+        self.assertAlmostEqual(rows[0][2][0][0], 9.5)
+
+
+class TimingTest(unittest.TestCase):
+    def test_syllables(self):
+        self.assertEqual(music.syllables("I"), 1)
+        self.assertEqual(music.syllables("beautiful"), 3)
+        self.assertEqual(music.syllables("Жизнь"), 1)
+        self.assertEqual(music.syllables("跳"), 1)
+
+    def test_long_word_gets_more_time(self):
+        rows = music.parse_lrc("[00:00.00]I am beautiful\n[00:06.00]next\n")
+        words = music.word_schedule(rows, 10)
+        spans = {word: end - start for start, end, word, _ in words}
+        self.assertGreater(spans["beautiful"], spans["I"])
+        self.assertGreater(spans["beautiful"], spans["am"])
+
+    def test_word_stamps_are_used_when_present(self):
+        rows = music.parse_lrc(
+            "[00:01.00]<00:01.00>one <00:01.75>two\n[00:04.00]next\n"
+        )
+        words = music.word_schedule(rows, 10)
+        self.assertAlmostEqual(words[0][0], 1.0)
+        self.assertAlmostEqual(words[1][0], 1.75)
+        self.assertAlmostEqual(words[0][1], 1.75)
+
+    def test_line_span_is_capped(self):
+        rows = music.parse_lrc("[00:00.00]hold\n[01:00.00]later\n")
+        words = music.word_schedule(rows, 120)
+        self.assertLessEqual(words[0][1] - words[0][0], 1.5)
+
+
+class GroupTest(unittest.TestCase):
+    def test_short_words_pair_up(self):
+        words = [
+            (1.0, 1.5, "Hold", 0),
+            (1.5, 2.0, "on", 0),
+            (3.0, 3.5, "another", 0),
+            (3.5, 4.0, "verylongword", 1),
+        ]
+        shown = music.groups(words)
+        self.assertEqual(len(shown[0][2]), 2)
+        self.assertEqual([part[2] for part in shown[0][2]], ["Hold", "on"])
+        self.assertEqual(len(shown[1][2]), 1)
+
+    def test_cjk_chunks_never_pair(self):
+        words = [(0.0, 0.5, "こんにち", 0), (0.5, 1.0, "はち", 0)]
+        shown = music.groups(words)
+        self.assertEqual([len(group[2]) for group in shown], [1, 1])
+
+    def test_short_pause_holds_the_phrase(self):
+        words = [(1.0, 2.0, "one", 0), (3.0, 3.5, "two", 1)]
+        shown = music.groups(words)
+        self.assertEqual(shown[0][1], 3.0)
+
+    def test_long_pause_clears(self):
+        words = [(1.0, 2.0, "one", 0), (9.0, 9.5, "two", 1)]
+        shown = music.groups(words)
+        self.assertEqual(shown[0][1], 2.0)
+
+
+class StylesTest(unittest.TestCase):
+    parts = ((1.0, 2.0, "one"), (2.0, 3.0, "two"))
+
+    def test_whole_phrase_is_visible_before_the_first_word(self):
+        self.assertEqual(music.styles_at(self.parts, 0.5), [1, 1])
+
+    def test_first_word_is_lit_second_faint(self):
+        self.assertEqual(music.styles_at(self.parts, 1.2), [2, 1])
+
+    def test_highlight_moves_to_the_second_word(self):
+        self.assertEqual(music.styles_at(self.parts, 2.4), [1, 2])
+
+    def test_hold_keeps_the_last_word_lit(self):
+        self.assertEqual(music.styles_at(self.parts, 4.0), [1, 2])
+
+
+class LyricsAtTest(unittest.TestCase):
+    def test_groups_and_starts(self):
+        lyrics = music.Lyrics()
+        shown = (((1.0, 2.0, ((1.0, 2.0, "hi"),)),), (1.0,))
+        lyrics.ready = shown
+        self.assertEqual(lyrics.at(1.5), 0)
+        self.assertEqual(lyrics.at(0.5), -1)
+        self.assertEqual(lyrics.at(5.0), -1)
+
+
+@unittest.skipUnless(music.has_fonts(), "no bitmap font available")
+class ArtTest(unittest.TestCase):
+    def test_single_word_matches_the_plain_renderer(self):
+        old = music.art("Hello", 80, 24)
+        new = music.styled_art(["Hello"], [music.STYLE_NOW], 80, 24)
+        self.assertEqual([line.rstrip() for line in plain("\n".join(new)).splitlines()],
+                         [line.rstrip() for line in old])
+
+    def test_sung_words_are_faint(self):
+        lines = music.styled_art(
+            ["Hello", "world"], [music.STYLE_DIM, music.STYLE_NOW], 120, 24
+        )
+        self.assertTrue(lines)
+        self.assertIn(music.SGR_DIM, "\n".join(lines))
+
+    def test_width_never_exceeds_the_terminal(self):
+        for columns in (20, 60, 120):
+            for line in music.styled_art(
+                ["Jumping", "jacks"], [music.STYLE_DIM, music.STYLE_NOW],
+                columns, 24,
+            ):
+                self.assertLessEqual(len(plain(line)), columns)
+
+    def test_one_word_has_no_faint_codes(self):
+        lines = music.styled_art(["Hello"], [music.STYLE_NOW], 80, 24)
+        self.assertNotIn(music.SGR_DIM, "\n".join(lines))
+
+
+if __name__ == "__main__":
+    unittest.main()
