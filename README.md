@@ -187,16 +187,14 @@ any MPRIS source through `playerctl` (browser, mpv, spotifyd, ncspot), so nothin
 needs to be logged in. Enhanced LRC word stamps (`<00:12.34>`) are used when the
 file has them; otherwise every word's time is estimated by syllable count. A
 pause shorter than 1.5 s keeps the phrase on screen. When nothing is being sung
-— an intro, an instrumental, a track without lyrics — the window turns into a
-[cava](https://github.com/karlstav/cava) spectrum of the music, drawn in the same
-block letters, with a gentle wave when cava is missing. A line that cannot be
-drawn at all — a row of music emoji, for instance — becomes a small grinning
-emoji with two notes swirling around it, an animated picture made of the same
-half blocks as the words. Font size and window size are constants at the top of
-`bin/music-tui`.
+— an intro, an instrumental, a track without lyrics — the window becomes a small
+grinning emoji with two notes swirling around it, looping until the next line
+arrives. It is an animation cut from the same half blocks as the words, so the
+idle picture belongs with the lyrics instead of looking like a second widget.
+Font size and window size are constants at the top of `bin/music-tui`.
 
 Needs `playerctl`, `python-pillow`, `python-fonttools`, the JetBrains Mono fonts
-and `noto-fonts-cjk`; `cava` adds the live spectrum.
+and `noto-fonts-cjk`.
 
 ## 📸 Screenshots
 
