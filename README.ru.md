@@ -43,17 +43,24 @@ picom, rofi, dunst и Alacritty. Конфиги собраны под ноутб
 ### 🎨 Палитра из обоев
 
 `config/theme/apply.py` читает текущие обои, вытаскивает из них цвета и
-перекрашивает **Polybar, Alacritty, dunst, rofi, zathura, GTK-тему и рамки
-bspwm**. При быстром переборе применяется только последняя картинка, а
+перекрашивает **Polybar, Alacritty, dunst, rofi, zathura, GTK-тему, Firefox,
+Chromium и рамки bspwm**. При быстром переборе применяется только последняя картинка, а
 палитра пересобирается один раз, когда вы остановились.
 
 Обои кэшируются в размере экрана, поэтому переключение не декодирует
 4K-оригинал каждый раз. Палитру можно пересобрать вручную:
 
 ```bash
-~/.config/theme/apply.py            # по текущим обоям
-~/.config/theme/apply.py --show     # только показать цвета
+~/.config/theme/apply.py                  # по текущим обоям
+~/.config/theme/apply.py --show           # только показать цвета
+~/.config/theme/apply.py --firefox-only   # только палитра Firefox
+~/.config/theme/apply.py --chromium-only  # только тема Chromium
 ```
+
+Firefox подхватывает палитру из своего `userChrome.css`; Chromium загружает
+сгенерированное расширение-тему (`~/.config/chromium-theme`) и флаги из
+`~/.config/chromium-flags.conf`. Новые цвета появляются после перезапуска
+браузера.
 
 ### 🖼️ Anime Wall — браузер артов
 

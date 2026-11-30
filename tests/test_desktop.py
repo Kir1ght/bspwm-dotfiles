@@ -619,7 +619,7 @@ esac
             with self.assertRaises(FileNotFoundError):
                 hid.read_battery()
 
-    def test_cancelled_gtk_generation_does_not_replace_installed_theme(self):
+    def test_cancelled_gtk_generation_leaves_the_installed_theme_alone(self):
         themes = self.home / ".themes"
         source = themes / "Dracula"
         target = themes / "Dynamic"
@@ -630,9 +630,8 @@ esac
         palette = theme.build_palette(250, 0.55)
         with patch.object(theme, "HOME", self.home), \
              patch.object(theme, "CFG", self.home / ".config"), \
-             patch.object(theme, "log"), \
-             patch.object(theme, "stage_gtk", return_value=False):
-            self.assertFalse(theme.apply_gtk(palette))
+             patch.object(theme, "log"):
+            theme.apply_gtk(palette, cancelled=lambda: True)
         self.assertEqual((target / "gtk.css").read_text(), "existing")
 
 

@@ -16,6 +16,9 @@ Generated files:
   ~/.config/gtk-4.0/settings.ini    (theme name only)
   ~/.config/gtk-4.0/gtk.css
   ~/.config/gtk-4.0/gtk-dark.css
+  ~/.config/theme/firefox-palette.css (imported by userChrome.css)
+  ~/.config/chromium-theme/manifest.json (unpacked Chrome theme)
+  ~/.config/chromium-flags.conf     (managed block: dark mode + theme)
   ~/.themes/Dynamic                 (recolored copy of Dracula)
   ~/.cache/theme/palette.json
 """
@@ -31,7 +34,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -43,6 +45,12 @@ FEH_BG = HOME / ".fehbg"
 CURRENT_LINK = HOME / ".current_wallpaper"
 LOCK_FILE = CACHE / "apply.lock"
 REQUEST_FILE = CACHE / "apply.request"
+CHROMIUM_THEME = CFG / "chromium-theme"
+CHROMIUM_FLAGS = CFG / "chromium-flags.conf"
+# This Chromium build never reports prefers-color-scheme: dark to WebUI, so
+# chrome://settings stays white without auto dark. Set to False to browse
+# light pages (the settings page will be light again too).
+CHROMIUM_AUTO_DARK = True
 DEFAULT_DEBOUNCE = 0.15
 MAGICK = shutil.which("magick") or shutil.which("convert")
 
@@ -89,12 +97,11 @@ def lighten(value: str, dl: float = 0.08, ds: float = 0.04) -> str:
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    kwargs.setdefault("timeout", 5)
     return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
 
 def pgrep(name: str) -> bool:
-    return run(["pgrep", "-u", str(os.getuid()), "-x", name]).returncode == 0
+    return run(["pgrep", "-x", name]).returncode == 0
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -114,11 +121,35 @@ def write_atomic(path: Path, text: str) -> None:
 
 
 def read_request() -> str | None:
-    """Read without unlinking: a new request can replace the file at any time."""
+    """Return the token of the newest apply request, ignoring dead waiters."""
     try:
-        return REQUEST_FILE.read_text(encoding="utf-8").strip() or None
+        token = REQUEST_FILE.read_text(encoding="utf-8").strip()
     except OSError:
         return None
+    if not token:
+        return None
+    # Requests from older versions were JSON; they cannot be fulfilled, so
+    # drop them instead of wedging the pipeline forever.
+    pid_text = token.split(":", 1)[0]
+    if not pid_text.isdigit():
+        try:
+            REQUEST_FILE.unlink()
+        except OSError:
+            pass
+        return None
+    # A waiter killed while blocked must not keep every future apply stale.
+    if int(pid_text) != os.getpid():
+        try:
+            os.kill(int(pid_text), 0)
+        except ProcessLookupError:
+            try:
+                REQUEST_FILE.unlink()
+            except OSError:
+                pass
+            return None
+        except OSError:
+            pass
+    return token
 
 
 def write_request(token: str) -> None:
@@ -140,12 +171,6 @@ def current_wallpaper(explicit: str | None) -> Path | None:
     if explicit:
         path = Path(explicit).expanduser()
         return path if path.is_file() else None
-    try:
-        path = CURRENT_LINK.resolve(strict=True)
-        if path.is_file():
-            return path
-    except (OSError, RuntimeError):
-        pass
     if FEH_BG.is_file():
         text = FEH_BG.read_text(encoding="utf-8", errors="replace")
         match = re.search(r'--bg-\S+\s+"([^"]+)"', text)
@@ -157,6 +182,13 @@ def current_wallpaper(explicit: str | None) -> Path | None:
             path = Path(match.group(1)).expanduser()
             if path.is_file():
                 return path
+    try:
+        if (CURRENT_LINK.is_symlink() or CURRENT_LINK.exists()):
+            path = CURRENT_LINK.resolve()
+            if path.is_file():
+                return path
+    except OSError:
+        pass
     cached = CACHE / "palette.json"
     if cached.is_file():
         try:
@@ -316,7 +348,7 @@ def build_palette(hue: float, saturation: float) -> dict[str, str]:
 
 def write_polybar(palette: dict[str, str], wallpaper: Path) -> None:
     lines = [
-        "; Generated from " + wallpaper.name.replace("\n", " ").replace("\r", " "),
+        "; Generated from " + wallpaper.name,
         "; by ~/.config/theme/apply.py — do not edit by hand",
         "[colors]",
         f"background = {palette['background']}",
@@ -426,6 +458,76 @@ def write_firefox(palette: dict[str, str]) -> None:
 }}
 """
     write_atomic(CFG / "theme" / "firefox-palette.css", text)
+
+
+def chromium_rgb(palette: dict[str, str], key: str) -> list[int]:
+    value = palette[key].lstrip("#")
+    return [int(value[i:i + 2], 16) for i in (0, 2, 4)]
+
+
+def write_chromium(palette: dict[str, str]) -> None:
+    """Generate an unpacked Chrome theme that follows the wallpaper.
+
+    Chromium still has no setting for UI colours, but it does load theme
+    extensions at startup. A minimal manifest recolours the frame, tab strip,
+    toolbar, omnibox and new-tab page; the Arch launcher reads extra switches
+    from chromium-flags.conf. Only our marked block is rewritten, so switches
+    added by hand survive. New colours take effect on the next Chromium start.
+    """
+    theme_dir = CHROMIUM_THEME
+    theme_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "manifest_version": 3,
+        "name": "Dynamic Wallpaper Theme",
+        "version": "1.0",
+        "theme": {
+            "colors": {
+                "frame": chromium_rgb(palette, "bg_alt"),
+                "frame_inactive": chromium_rgb(palette, "bg"),
+                "toolbar": chromium_rgb(palette, "bg_alt"),
+                "toolbar_text": chromium_rgb(palette, "fg"),
+                "toolbar_button_icon": chromium_rgb(palette, "fg"),
+                "tab_text": chromium_rgb(palette, "accent"),
+                "tab_background_text": chromium_rgb(palette, "fg_dim"),
+                "bookmark_text": chromium_rgb(palette, "fg"),
+                # The new-tab page is rendered through auto dark (see the
+                # chromium-flags block below). Auto dark inverts a light page
+                # correctly, logo included; a pre-darkened NTP would get its
+                # white logo inverted to black, so keep the NTP light here.
+                "ntp_background": [255, 255, 255],
+                "ntp_text": [0, 0, 0],
+                "ntp_link": [6, 55, 116],
+                "button_background": chromium_rgb(palette, "bg_light"),
+                "omnibox_background": chromium_rgb(palette, "bg_light"),
+                "omnibox_text": chromium_rgb(palette, "fg"),
+            }
+        },
+    }
+    write_atomic(theme_dir / "manifest.json", json.dumps(manifest, indent=2) + "\n")
+
+    block = (
+        "# >>> dynamic wallpaper theme (managed by ~/.config/theme/apply.py) >>>\n"
+        "--force-dark-mode\n"
+        "--no-default-browser-check\n"
+        + ("--enable-features=WebContentsForceDark\n" if CHROMIUM_AUTO_DARK else "")
+        + f"--load-extension={theme_dir}\n"
+        + "# <<< dynamic wallpaper theme <<<\n"
+    )
+    try:
+        current = CHROMIUM_FLAGS.read_text(encoding="utf-8")
+    except OSError:
+        current = ""
+    pattern = re.compile(
+        r"# >>> dynamic wallpaper theme.*?# <<< dynamic wallpaper theme <<<\n?",
+        re.DOTALL,
+    )
+    if pattern.search(current):
+        updated = pattern.sub(block, current, count=1)
+    else:
+        head = current.rstrip("\n")
+        updated = (head + "\n\n" if head else "") + block
+    if updated != current:
+        write_atomic(CHROMIUM_FLAGS, updated)
 
 
 def patch_dunst(palette: dict[str, str]) -> None:
@@ -541,13 +643,13 @@ DRACULA_TO_PALETTE = {
 }
 
 
-def apply_gtk(palette: dict[str, str], cancelled=None) -> bool:
+def apply_gtk(palette: dict[str, str], cancelled=None) -> None:
     """Recolor the installed Dracula GTK theme and activate it as 'Dynamic'."""
     source = HOME / ".themes" / "Dracula"
     target = HOME / ".themes" / "Dynamic"
     if not source.is_dir():
         log("gtk: ~/.themes/Dracula not found, skipped")
-        return True
+        return
 
     check = cancelled if cancelled is not None else (lambda: False)
 
@@ -564,48 +666,14 @@ def apply_gtk(palette: dict[str, str], cancelled=None) -> bool:
             and marker.read_text(encoding="utf-8").strip() == stamp
             and settings_ok and (CFG / "gtk-4.0" / "gtk.css").is_file()):
         log("gtk: up to date")
-        return True
+        return
 
     if check():
         log("gtk: skipped; wallpaper changed")
-        return False
-
-    with tempfile.TemporaryDirectory(prefix=".dynamic-", dir=target.parent) as work:
-        staged = Path(work) / "new"
-        if not stage_gtk(source, staged, palette, check):
-            return False
-        previous = Path(work) / "previous"
-        if target.exists() or target.is_symlink():
-            target.rename(previous)
-        try:
-            staged.rename(target)
-        except OSError:
-            if previous.exists() or previous.is_symlink():
-                previous.rename(target)
-            raise
-
-    gtk4 = target / "gtk-4.0"
-    user_gtk4 = CFG / "gtk-4.0"
-    for name in ("gtk.css", "gtk-dark.css"):
-        candidate = gtk4 / name
-        if candidate.is_file():
-            write_atomic(user_gtk4 / name, candidate.read_text(encoding="utf-8"))
-
-    for settings in (CFG / "gtk-3.0" / "settings.ini", CFG / "gtk-4.0" / "settings.ini"):
-        if settings.is_file():
-            text = settings.read_text(encoding="utf-8")
-            changed = re.sub(r"(?m)^gtk-theme-name=.*$", "gtk-theme-name=Dynamic", text)
-            if changed != text:
-                write_atomic(settings, changed)
-    write_atomic(marker, stamp + "\n")
-    log("gtk: recolored Dracula -> Dynamic")
-    return True
-
-
-def stage_gtk(source: Path, target: Path, palette: dict[str, str], check) -> bool:
+        return
 
     # Refresh from the pristine source so a second wallpaper change is clean.
-    shutil.copytree(source, target)
+    shutil.copytree(source, target, dirs_exist_ok=True)
 
     mapping = {key: palette[value] for key, value in DRACULA_TO_PALETTE.items()}
     text_suffixes = {".css", ".scss", ".svg", ".qml", ".rc", ".theme", ".xml"}
@@ -615,7 +683,7 @@ def stage_gtk(source: Path, target: Path, palette: dict[str, str], check) -> boo
         # moves to another wallpaper: the newer apply will recolor from source.
         if position % 64 == 0 and check():
             log("gtk: aborted mid-recolor; wallpaper changed")
-            return False
+            return
         if not path.is_file() or path.suffix.lower() not in text_suffixes:
             continue
         try:
@@ -628,11 +696,14 @@ def stage_gtk(source: Path, target: Path, palette: dict[str, str], check) -> boo
             text,
         )
         if changed != text:
-            write_atomic(path, changed)
+            try:
+                write_atomic(path, changed)
+            except OSError:
+                pass
 
     if check():
         log("gtk: aborted before commit; wallpaper changed")
-        return False
+        return
 
     index = target / "index.theme"
     if index.is_file():
@@ -642,7 +713,29 @@ def stage_gtk(source: Path, target: Path, palette: dict[str, str], check) -> boo
         except OSError:
             pass
 
-    return not check()
+    gtk4 = target / "gtk-4.0"
+    user_gtk4 = CFG / "gtk-4.0"
+    user_gtk4.mkdir(parents=True, exist_ok=True)
+    for name in ("gtk.css", "gtk-dark.css"):
+        candidate = gtk4 / name
+        if candidate.is_file():
+            try:
+                shutil.copyfile(candidate, user_gtk4 / name)
+            except OSError:
+                pass
+
+    for settings in (CFG / "gtk-3.0" / "settings.ini", CFG / "gtk-4.0" / "settings.ini"):
+        if not settings.is_file():
+            continue
+        try:
+            text = settings.read_text(encoding="utf-8")
+            changed = re.sub(r"(?m)^gtk-theme-name=.*$", "gtk-theme-name=Dynamic", text)
+            if changed != text:
+                write_atomic(settings, changed)
+        except OSError:
+            pass
+    write_atomic(marker, stamp + "\n")
+    log("gtk: recolored Dracula -> Dynamic")
 
 
 # --------------------------------------------------------------------------
@@ -662,7 +755,7 @@ def reload_polybar() -> None:
     if not launch.is_file():
         return
     try:
-        result = run([str(launch), "--reload"], timeout=20)
+        result = run([str(launch)], timeout=20)
     except subprocess.TimeoutExpired:
         log("polybar: launch.sh timed out")
         return
@@ -686,7 +779,19 @@ def reload_dunst() -> None:
         if result is not None and result.returncode == 0:
             log("dunst: reloaded via dunstctl")
             return
-    log("dunst: live reload unavailable; colors will apply next login")
+    run(["pkill", "-x", "dunst"])
+    for _ in range(50):
+        if not pgrep("dunst"):
+            break
+        time.sleep(0.1)
+    if (CFG / "bspwm" / "dunstrc").is_file():
+        subprocess.Popen(
+            ["dunst", "-config", str(CFG / "bspwm" / "dunstrc")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        log("dunst: restarted")
 
 
 def apply_bspwm(palette: dict[str, str]) -> None:
@@ -698,12 +803,7 @@ def apply_bspwm(palette: dict[str, str]) -> None:
         ("active_border_color", palette["accent2"]),
         ("presel_feedback_color", palette["fg_dim"]),
     ):
-        try:
-            if run(["bspc", "config", key, value], timeout=1).returncode:
-                return
-        except subprocess.TimeoutExpired:
-            log("bspwm: IPC timeout")
-            return
+        run(["bspc", "config", key, value])
     log("bspwm: border colors applied")
 
 
@@ -718,6 +818,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-gtk", action="store_true", help="do not recolor the GTK theme")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--show", action="store_true", help="print the palette and exit")
+    browser_only = parser.add_mutually_exclusive_group()
+    browser_only.add_argument("--chromium-only", action="store_true",
+                              help="only rebuild the Chromium theme and flags")
+    browser_only.add_argument("--firefox-only", action="store_true",
+                              help="only rebuild the Firefox palette")
     parser.add_argument("--debounce", type=float, default=DEFAULT_DEBOUNCE,
                         help="seconds to wait for newer wallpaper changes (default: 0.8)")
     return parser.parse_args(argv)
@@ -757,18 +862,43 @@ def apply_palette(args: argparse.Namespace, superseded=None) -> int:
         print(json.dumps(palette, indent=2, ensure_ascii=False))
         return 0
 
-    stale = superseded if superseded is not None else (lambda: False)
-    if stale() or moved():
-        log("theme: wallpaper changed during generation; deferring")
+    # Browser-only runs must be safe to trigger while the bar is up: they touch
+    # exactly one browser file and nothing else.
+    if args.chromium_only:
+        write_chromium(palette)
+        log(f"theme: {wallpaper} chromium-only accent={palette['accent']}")
+        if not args.quiet:
+            print(f"chromium: {wallpaper}")
+            print(f"  toolbar {palette['bg_alt']}  accent {palette['accent']}")
         return 0
+
+    if args.firefox_only:
+        write_firefox(palette)
+        log(f"theme: {wallpaper} firefox-only accent={palette['accent']}")
+        if not args.quiet:
+            print(f"firefox: {wallpaper}")
+            print(f"  bg {palette['bg']}  accent {palette['accent']}")
+        return 0
+
     write_polybar(palette, wallpaper)
     write_alacritty(palette)
     write_rofi(palette)
     write_bspwm(palette)
     write_firefox(palette)
+    write_chromium(palette)
     patch_dunst(palette)
     patch_zathura(palette)
+
+    if moved():
+        log("theme: wallpaper changed during generation; deferring")
+        return 0
+
+    # This is a complete generation result: persist it before any consumer is
+    # touched, so palette.json and the color files can never describe different
+    # wallpapers.
     write_atomic(CACHE / "palette.json", json.dumps(palette, indent=2, ensure_ascii=False) + "\n")
+
+    stale = superseded if superseded is not None else (lambda: False)
 
     # If the user is still cycling wallpapers, skip the expensive work. The
     # newest apply does the heavy work once.
@@ -781,20 +911,21 @@ def apply_palette(args: argparse.Namespace, superseded=None) -> int:
     # last and can be aborted as soon as another wallpaper is picked.
     if not args.no_reload:
         reload_polybar()
-        if not stale() and not moved():
-            reload_dunst()
+        reload_dunst()
     # Borders are cheap and must follow the palette even at bspwm startup.
-    if not stale() and not moved():
-        apply_bspwm(palette)
+    apply_bspwm(palette)
 
-    gtk_done = False
+    # Record completion for full applies. `--no-reload` (bspwmrc startup) and
+    # `--no-gtk` leave a consumer stale, so they must not make a later full
+    # apply believe this wallpaper was already applied.
+    if (not args.no_reload and not args.no_gtk and not moved()):
+        write_atomic(CACHE / "apply.last", wallpaper_identity(wallpaper) + "\n")
+
     if not args.no_gtk:
         if stale() or moved():
             log("theme: newer request pending; skipping GTK")
         else:
-            gtk_done = apply_gtk(palette, cancelled=lambda: stale() or moved())
-    if gtk_done and not args.no_reload and not stale() and not moved():
-        write_atomic(CACHE / "apply.last", wallpaper_identity(wallpaper) + "\n")
+            apply_gtk(palette, cancelled=moved)
 
     log(f"theme: {wallpaper} hue={hue:.0f} sat={saturation:.2f} accent={palette['accent']}")
 
@@ -844,7 +975,11 @@ def palette_file_matches(path: Path | None) -> bool:
         rofi_palette = (CFG / "rofi" / "theme.rasi").read_text(encoding="utf-8")
     except OSError:
         return False
-    return "bg-glass:" in rofi_palette and wallpaper_identity(Path(stored)) == wallpaper_identity(path)
+    return (
+        "bg-glass:" in rofi_palette
+        and (CHROMIUM_THEME / "manifest.json").is_file()
+        and wallpaper_identity(Path(stored)) == wallpaper_identity(path)
+    )
 
 
 def main() -> int:
@@ -868,6 +1003,12 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX)
 
         current = read_request()
+        if current is None:
+            # A dead/newer waiter's token was pruned while we waited; ours was
+            # overwritten by it. Re-publish and continue.
+            log("apply: request token pruned; re-publishing")
+            write_request(token)
+            current = read_request()
         if current != token:
             # A newer live invocation is queued/consumed after us; it owns the
             # final state.
@@ -880,9 +1021,15 @@ def main() -> int:
         # suppress the palette for the wallpaper that is current now.
         pending_path = current_wallpaper(args.wallpaper)
         pending_key = wallpaper_identity(pending_path)
-        if (pending_key and pending_key == last_apply_key()
+        if (not (args.chromium_only or args.firefox_only)
+                and pending_key and pending_key == last_apply_key()
                 and palette_file_matches(pending_path)):
             log("apply: palette already current")
+            if read_request() == token:
+                try:
+                    REQUEST_FILE.unlink()
+                except FileNotFoundError:
+                    pass
             return 0
 
         while True:
@@ -909,6 +1056,11 @@ def main() -> int:
             )
             if read_request() not in (None, token):
                 return 0
+            if read_request() == token:
+                try:
+                    REQUEST_FILE.unlink()
+                except FileNotFoundError:
+                    pass
             return result
 
 

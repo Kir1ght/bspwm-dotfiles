@@ -1,5 +1,4 @@
-
-// Home Page and New Window
+// Home Page and New Window, system theme / dark chrome
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("ui.systemUsesDarkTheme", 1);
 user_pref("layout.css.prefers-color-scheme.content-override", 0);
@@ -15,3 +14,6 @@ user_pref("browser.newtabpage.activity-stream.default.sites", "");
 
 // Integrated calculator at urlbar
 user_pref("browser.urlbar.suggest.calculator", true);
+
+// Do not nag about being the default browser.
+user_pref("browser.shell.checkDefaultBrowser", false);

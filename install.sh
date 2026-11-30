@@ -167,7 +167,7 @@ PACMAN_CORE=(
     # GTK / icons
     gtk3 gtk4 papirus-icon-theme lxappearance
     # browser
-    firefox
+    firefox chromium
     # Whisper dictation environment and audio capture
     uv ffmpeg
 )

@@ -43,17 +43,23 @@ GPU stays asleep until you ask for it with `prime-run`.
 ### 🎨 Palette from the wallpaper
 
 `config/theme/apply.py` reads the current wallpaper, extracts colors from it,
-and recolors **Polybar, Alacritty, dunst, rofi, zathura, the GTK theme, and
-bspwm borders**. When you switch wallpapers quickly, only the last image is
-applied; the palette is rebuilt once you stop.
+and recolors **Polybar, Alacritty, dunst, rofi, zathura, the GTK theme,
+Firefox, Chromium, and bspwm borders**. When you switch wallpapers quickly, only
+the last image is applied; the palette is rebuilt once you stop.
 
 Wallpapers are cached at screen size, so switching does not decode the 4K
 original every time. You can rebuild the palette manually:
 
 ```bash
-~/.config/theme/apply.py            # from the current wallpaper
-~/.config/theme/apply.py --show     # only print the colors
+~/.config/theme/apply.py                  # from the current wallpaper
+~/.config/theme/apply.py --show           # only print the colors
+~/.config/theme/apply.py --firefox-only   # just the Firefox palette
+~/.config/theme/apply.py --chromium-only  # just the Chromium theme
 ```
+
+Firefox imports the generated palette from its `userChrome.css`; Chromium loads
+a generated theme extension (`~/.config/chromium-theme`) plus its flags from
+`~/.config/chromium-flags.conf`. Both pick up new colours on their next start.
 
 ### 🖼️ Anime Wall — art browser
 

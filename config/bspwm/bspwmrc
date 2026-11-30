@@ -172,3 +172,7 @@ bspc rule -a Audacious state=floating
 
 # fixer
 # bspc config pointer_follows_focus false
+
+# Browsers: keep focus calm and Chromium on its own desktop
+bspc config ignore_ewmh_focus true
+bspc rule -a Chromium desktop='^9' follow=off
