@@ -13,9 +13,12 @@ player through playerctl, so it follows whatever is playing. Enhanced LRC
 (`<mm:ss.xx>` word stamps) is used when a lyric file carries it; otherwise the
 timing is estimated per syllable. When nothing is being sung — an intro, an
 instrumental, a track without lyrics — the window shows the music itself as
-cava bars, and sways on its own when cava is not available.
+cava bars, and sways on its own when cava is not available. A line that cannot
+be drawn at all (a row of music emoji, say) becomes a small animated smiley
+with two notes, cut from the same block pixels as the words.
 """
 
+import base64
 import bisect
 import hashlib
 import json
@@ -31,6 +34,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from functools import lru_cache
 
 try:
@@ -913,6 +917,112 @@ class Spectrum:
 
 
 # --------------------------------------------------------------------------- #
+# Idle art: a grinning emoji and two notes, cut from the same blocks as words
+# --------------------------------------------------------------------------- #
+# A 2.4 s loop from the little emoji-with-notes animation. It travels inside
+# this file as 24 monochrome 112x48 frames, cropped to the drawing and
+# zlib-compressed (see IDLE_DATA at the bottom), so the window needs no image at
+# run time. Every frame is turned into the same half blocks the lyrics use, which
+# is what makes it look like the words rather than a picture pasted on top.
+IDLE_GRID = (112, 48)
+IDLE_STEP = 0.1
+
+
+@lru_cache(maxsize=1)
+def idle_frames():
+    """The idle animation as 1-bit frames, one bytes object per frame.
+
+    A damaged block yields no frames, and the caller falls back to the note.
+    """
+    try:
+        raw = zlib.decompress(base64.b64decode(IDLE_DATA))
+    except (ValueError, zlib.error):
+        return ()
+    width, height = IDLE_GRID
+    stride = (width * height + 7) // 8
+    frames = [
+        raw[at:at + stride]
+        for at in range(0, len(raw), stride)
+        if len(raw[at:at + stride]) == stride
+    ]
+    return tuple(frames)
+
+
+def area_spans(src, dst):
+    """How each destination pixel covers the source pixels underneath."""
+    spans = []
+    for index in range(dst):
+        start = index * src / dst
+        stop = (index + 1) * src / dst
+        cells = []
+        while start < stop - 1e-9:
+            cell = int(start)
+            end = min(stop, cell + 1)
+            cells.append((cell, end - start))
+            start = end
+        spans.append(cells)
+    return spans
+
+
+def resample_bits(bits, spans_x, spans_y):
+    """One frame resampled by area coverage, still one bit per pixel."""
+    src_w, _ = IDLE_GRID
+    grid = []
+    for row_spans in spans_y:
+        row = []
+        for column_spans in spans_x:
+            cover = 0.0
+            for sy, weight_y in row_spans:
+                base = sy * src_w
+                for sx, weight_x in column_spans:
+                    at = base + sx
+                    if bits[at >> 3] & (0x80 >> (at & 7)):
+                        cover += weight_x * weight_y
+            row.append(cover >= 0.5)
+        grid.append(row)
+    return grid
+
+
+@lru_cache(maxsize=8)
+def idle_art(columns, rows):
+    """Every idle frame as terminal rows for this window size."""
+    frames = idle_frames()
+    if not frames:
+        return ()
+    src_w, src_h = IDLE_GRID
+    scale = min(
+        columns * 0.94 / (src_w * PIXEL_ASPECT), rows * 2 * 0.86 / src_h
+    )
+    dst_w = max(1, int(src_w * PIXEL_ASPECT * scale))
+    dst_h = max(2, int(src_h * scale))
+    dst_h += dst_h % 2
+    spans_x = area_spans(src_w, dst_w)
+    spans_y = area_spans(src_h, dst_h)
+    pad = max(0, (columns - dst_w) // 2)
+    tail = " " * max(0, columns - pad - dst_w)
+    out = []
+    for bits in frames:
+        grid = resample_bits(bits, spans_x, spans_y)
+        lines = []
+        for row in range(0, dst_h, 2):
+            upper, lower = grid[row], grid[row + 1]
+            cells = []
+            for x in range(dst_w):
+                up, down = upper[x], lower[x]
+                if up and down:
+                    cells.append("\u2588")
+                elif up:
+                    cells.append("\u2580")
+                elif down:
+                    cells.append("\u2584")
+                else:
+                    cells.append(" ")
+            lines.append(" " * pad + "".join(cells) + tail)
+        out.append(lines)
+    return tuple(out)
+
+
+# --------------------------------------------------------------------------- #
 # Drawing
 # --------------------------------------------------------------------------- #
 def terminal_size():
@@ -986,6 +1096,7 @@ def run():
     signature = None
     size = (0, 0)
     painted = 0.0
+    showing_idle = False
     # Set on SIGWINCH, so a window that is resized or moved redraws at once
     # instead of waiting for the next word.
     resized = {"flag": True}
@@ -1040,14 +1151,21 @@ def run():
             # resized, and now and then anyway: a terminal can lose part of its
             # content while a window is dragged, and a stale frame must not be
             # left on screen until the next word happens to be sung. A frame
-            # without words is a live spectrum, so it is redrawn every tick.
-            animated = index < 0
+            # without words is a live spectrum, so it is redrawn every tick; the
+            # idle smiley moves once per IDLE_STEP.
+            if index < 0:
+                interval = 0.05
+            elif showing_idle:
+                interval = IDLE_STEP
+            else:
+                interval = 1.0
             if (
                 frame != signature
                 or resized["flag"]
-                or now - painted >= (0.05 if animated else 1.0)
+                or now - painted >= interval
             ):
                 lines = []
+                showing_idle = False
                 if index >= 0:
                     parts = [part[2] for part in lyrics.ready[0][index][2]]
                     lines = styled_art(parts, styles, columns, rows)
@@ -1055,7 +1173,12 @@ def run():
                     bands.ensure()
                     lines = spectrum.draw(bands.read(), columns, rows, now)
                 if not lines:
-                    lines = art("♪", columns, rows)
+                    frames = idle_art(columns, rows)
+                    if frames:
+                        lines = frames[int(now / IDLE_STEP) % len(frames)]
+                        showing_idle = True
+                    else:
+                        lines = art("♪", columns, rows)
                 draw(lines, rows, columns)
                 signature = frame
                 painted = now
@@ -1167,6 +1290,128 @@ def launch():
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+
+
+# The idle animation: 24 frames of 112x48 one-bit pixels, row by row,
+# zlib-compressed and base64-encoded. Regenerated from the original GIF by
+# cropping to (0, 110, 417, 290), resizing to 112x48, keeping pixels with
+# alpha > 90 and luminance >= 145, then taking every fifth source frame.
+IDLE_DATA = (
+    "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"
+    "pAdycK/Ms2KTduLymMfiMf3sf4JRu/j8D6G7u+Y="
+)
 
 
 if __name__ == "__main__":

@@ -202,6 +202,44 @@ class SpectrumTest(unittest.TestCase):
         self.assertEqual(music.Spectrum().draw([50] * 64, 10, 4, 0.0), [])
 
 
+class IdleTest(unittest.TestCase):
+    def test_frames_decode(self):
+        frames = music.idle_frames()
+        self.assertEqual(len(frames), 24)
+        width, height = music.IDLE_GRID
+        stride = (width * height + 7) // 8
+        self.assertTrue(all(len(frame) == stride for frame in frames))
+
+    def test_art_fits_the_window(self):
+        frames = music.idle_art(120, 30)
+        self.assertEqual(len(frames), 24)
+        for lines in frames[:2]:
+            self.assertTrue(lines)
+            self.assertLessEqual(len(lines), 30)
+            for line in lines:
+                self.assertEqual(len(line), 120)
+
+    def test_the_smiley_moves(self):
+        frames = music.idle_art(120, 30)
+        self.assertNotEqual(frames[0], frames[len(frames) // 2])
+
+    def test_tiny_windows_still_draw(self):
+        frames = music.idle_art(40, 10)
+        self.assertTrue(frames)
+        self.assertLessEqual(len(frames[0]), 10)
+        self.assertTrue(all(len(line) == 40 for line in frames[0]))
+
+    def test_ink_is_drawn(self):
+        joined = "".join(music.idle_art(120, 30)[0])
+        self.assertIn("\u2588", joined)
+
+    def test_broken_data_is_survivable(self):
+        with patch.object(music, "IDLE_DATA", "not base64!"):
+            music.idle_frames.cache_clear()
+            self.assertEqual(music.idle_frames(), ())
+        music.idle_frames.cache_clear()
+
+
 class FitTest(unittest.TestCase):
     def test_escapes_are_not_counted_as_cells(self):
         line = "ab\x1b[2mcd\x1b[22m\x1b[39mef"
