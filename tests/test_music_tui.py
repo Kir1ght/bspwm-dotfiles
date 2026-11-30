@@ -175,6 +175,19 @@ class SpectrumTest(unittest.TestCase):
         for line in lines:
             self.assertLessEqual(len(music.ESCAPE.sub("", line)), 120)
 
+    def test_the_spectrum_fills_the_window(self):
+        lines = music.Spectrum().draw([50] * 64, 200, 30, 1.0)
+        self.assertGreaterEqual(max(len(line.rstrip()) for line in lines), 160)
+        self.assertEqual(len(lines), int(30 * 0.78))
+
+    def test_quiet_bands_are_lifted(self):
+        spectrum = music.Spectrum()
+        lines = []
+        for step in range(10):
+            lines = spectrum.draw([12] * 64, 120, 30, 1.0 + step / 20)
+        drawn = sum("█" in line or "▄" in line for line in lines)
+        self.assertGreaterEqual(drawn, len(lines) // 4)
+
     def test_bars_are_drawn(self):
         lines = music.Spectrum().draw([100] * 64, 120, 30, 1.0)
         self.assertIn("\u2588", "".join(lines))

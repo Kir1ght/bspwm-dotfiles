@@ -714,7 +714,7 @@ class Lyrics:
 # --------------------------------------------------------------------------- #
 CAVA_CONFIG = """\
 [general]
-bars = 64
+bars = 96
 framerate = 30
 
 [input]
@@ -767,9 +767,10 @@ def idle_levels(count, now):
     out = []
     for index in range(count):
         value = (
-            0.16
-            + 0.10 * math.sin(now * 1.1 + index * 0.45)
-            + 0.05 * math.sin(now * 0.53 - index * 0.9)
+            0.26
+            + 0.12 * math.sin(now * 1.1 + index * 0.45)
+            + 0.06 * math.sin(now * 0.53 - index * 0.9)
+            + 0.03 * math.sin(now * 2.1 + index * 1.7)
         )
         out.append(max(0.0, value) * 100)
     return out
@@ -814,14 +815,17 @@ class Bands:
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
+        process = self.process
         try:
-            for line in self.process.stdout:
+            for line in process.stdout:
                 frame = parse_levels(line)
                 if frame:
                     with self.lock:
                         self.values = frame
         except (OSError, ValueError):
             pass
+        finally:
+            process.wait()
 
     def read(self):
         with self.lock:
@@ -829,48 +833,65 @@ class Bands:
 
     def stop(self):
         process, self.process = self.process, None
-        if process is not None and process.poll() is None:
+        if process is None:
+            return
+        if process.poll() is None:
             process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
 
 
 class Spectrum:
-    """Cava bars as block columns with slowly falling peak caps."""
+    """Cava bars filling the window, with a steady gain and mild smoothing."""
 
-    DECAY = 0.06
+    ATTACK = 0.55
+    DECAY = 0.22
+    FLOOR = 40.0
 
     def __init__(self):
-        self.peaks = []
+        self.shown = []
+        self.ceiling = 0.0
         self.silent_since = None
 
     def draw(self, values, columns, rows, now):
         if columns < 24 or rows < 8:
             return []
-        count = max(6, min(48, int(columns * 0.9) // 3))
-        height = max(3, int(rows * 0.62))
+        count = max(8, min(96, int(columns * 0.92) // 3))
+        height = max(4, int(rows * 0.78))
+
         if max(values, default=0.0) < 2.0:
             # Paused playback and quiet passages would freeze the window; a
             # low synthetic wave keeps it alive until the next sound.
             if self.silent_since is None:
                 self.silent_since = now
             if not values or now - self.silent_since > 1.5:
-                values = idle_levels(count, now)
+                levels = idle_levels(count, now)
+            else:
+                levels = [0.0] * count
         else:
             self.silent_since = None
+            levels = resample(values, count)
+            # Keep the loudest recent band in view: quiet masters and shy
+            # players would otherwise leave the field mostly empty.
+            self.ceiling = max(max(levels), self.ceiling * 0.998)
+            gain = min(2.6, 92.0 / max(self.ceiling, self.FLOOR))
+            levels = [min(100.0, level * gain) for level in levels]
 
-        levels = resample(values, count)
-        if len(self.peaks) != count:
-            self.peaks = [0] * count
-        step = max(1, int(height * 2 * self.DECAY))
-        peaks = []
-        for index, level in enumerate(levels):
-            pixels = int(round(min(1.0, max(0.0, level) / 100) * height * 2))
-            peaks.append(max(pixels, self.peaks[index] - step))
-        self.peaks = peaks
+        if len(self.shown) != count:
+            self.shown = list(levels)
+        else:
+            self.shown = [
+                previous + (level - previous)
+                * (self.ATTACK if level > previous else self.DECAY)
+                for previous, level in zip(self.shown, levels)
+            ]
+        levels = self.shown
 
         width = count * 3 - 1
         grid = [[" "] * width for _ in range(height)]
-        caps = [[False] * width for _ in range(height)]
-        for index, (level, peak) in enumerate(zip(levels, peaks)):
+        for index, level in enumerate(levels):
             pixels = int(round(min(1.0, max(0.0, level) / 100) * height * 2))
             cells, half = divmod(pixels, 2)
             x = index * 3
@@ -880,27 +901,10 @@ class Spectrum:
             if half and cells < height:
                 grid[height - 1 - cells][x] = "\u2584"
                 grid[height - 1 - cells][x + 1] = "\u2584"
-            if peak > pixels + 1:
-                cap_row = height - 1 - peak // 2
-                if 0 <= cap_row < height:
-                    grid[cap_row][x] = "\u2584"
-                    grid[cap_row][x + 1] = "\u2584"
-                    caps[cap_row][x] = caps[cap_row][x + 1] = True
 
         pad = max(0, (columns - width) // 2)
         tail = " " * max(0, columns - pad - width)
-        lines = []
-        for row, marks in zip(grid, caps):
-            text, current = [], False
-            for glyph, marked in zip(row, marks):
-                if marked != current:
-                    text.append(SGR_DIM if marked else SGR_NORMAL)
-                    current = marked
-                text.append(glyph)
-            if current:
-                text.append(SGR_NORMAL)
-            lines.append(" " * pad + "".join(text) + tail)
-        return lines
+        return [" " * pad + "".join(row) + tail for row in grid]
 
 
 # --------------------------------------------------------------------------- #
@@ -984,10 +988,22 @@ def run():
     def on_winch(signum, frame):
         resized["flag"] = True
 
+    def on_exit(signum, frame):
+        raise SystemExit
+
     try:
         signal.signal(signal.SIGWINCH, on_winch)
     except (AttributeError, ValueError):
         pass
+    # The window closing (or a kill) must take cava down with it.
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            signal.signal(number, on_exit)
+        except (AttributeError, ValueError, OSError):
+            pass
 
     try:
         while True:
