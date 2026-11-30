@@ -186,12 +186,14 @@ Lyrics come from [lrclib.net](https://lrclib.net) and the playback position from
 any MPRIS source through `playerctl` (browser, mpv, spotifyd, ncspot), so nothing
 needs to be logged in. Enhanced LRC word stamps (`<00:12.34>`) are used when the
 file has them; otherwise every word's time is estimated by syllable count. A
-pause shorter than 1.5 s keeps the phrase on screen, and instrumental gaps show
-the note instead. Font size and window size are constants at the top of
-`bin/music-tui`.
+pause shorter than 1.5 s keeps the phrase on screen. When nothing is being sung
+— an intro, an instrumental, a track without lyrics — the window turns into a
+[cava](https://github.com/karlstav/cava) spectrum of the music, drawn in the same
+block letters, with a gentle wave when cava is missing. Font size and window
+size are constants at the top of `bin/music-tui`.
 
 Needs `playerctl`, `python-pillow`, `python-fonttools`, the JetBrains Mono fonts
-and `noto-fonts-cjk`.
+and `noto-fonts-cjk`; `cava` adds the live spectrum.
 
 ## 📸 Screenshots
 

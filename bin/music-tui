@@ -11,14 +11,18 @@ Nothing else is drawn: no track name, no hints, no second colour.
 Lyrics come from lrclib.net (no account needed) and the position from any MPRIS
 player through playerctl, so it follows whatever is playing. Enhanced LRC
 (`<mm:ss.xx>` word stamps) is used when a lyric file carries it; otherwise the
-timing is estimated per syllable.
+timing is estimated per syllable. When nothing is being sung — an intro, an
+instrumental, a track without lyrics — the window shows the music itself as
+cava bars, and sways on its own when cava is not available.
 """
 
 import bisect
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -44,6 +48,9 @@ RESET = "\x1b[0m"
 CLEAR = "\x1b[H\x1b[2J"
 HIDE_CURSOR = "\x1b[?25l"
 SHOW_CURSOR = "\x1b[?25h"
+# Any SGR / cursor sequence; used to measure a line in printed cells, not
+# characters.
+ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Without this a long line wraps, the frame scrolls and the window looks empty.
 NO_WRAP = "\x1b[?7l"
 WRAP = "\x1b[?7h"
@@ -703,6 +710,200 @@ class Lyrics:
 
 
 # --------------------------------------------------------------------------- #
+# Spectrum: cava bars for the parts without words
+# --------------------------------------------------------------------------- #
+CAVA_CONFIG = """\
+[general]
+bars = 64
+framerate = 30
+
+[input]
+method = pulse
+source = auto
+
+[output]
+method = raw
+raw_target = /dev/stdout
+data_format = ascii
+ascii_max_range = 100
+bar_delimiter = 59
+frame_delimiter = 10
+channels = mono
+show_idle_bar_heads = 0
+
+[color]
+background = default
+foreground = default
+"""
+
+
+def parse_levels(line):
+    """One raw cava frame (``0;12;...;``) as a list of floats."""
+    try:
+        return [float(part) for part in line.strip().split(";") if part]
+    except ValueError:
+        return []
+
+
+def resample(values, count):
+    """`count` bars from a cava frame: the loudest value of each band."""
+    size = len(values)
+    if not size or count <= 0:
+        return []
+    if size == count:
+        return list(values)
+    if size > count:
+        out = []
+        for index in range(count):
+            start = index * size // count
+            stop = max(start + 1, (index + 1) * size // count)
+            out.append(max(values[start:stop]))
+        return out
+    return [values[min(size - 1, index * size // count)] for index in range(count)]
+
+
+def idle_levels(count, now):
+    """A slow synthetic spectrum for silence, pause or a missing cava."""
+    out = []
+    for index in range(count):
+        value = (
+            0.16
+            + 0.10 * math.sin(now * 1.1 + index * 0.45)
+            + 0.05 * math.sin(now * 0.53 - index * 0.9)
+        )
+        out.append(max(0.0, value) * 100)
+    return out
+
+
+class Bands:
+    """The live spectrum: cava in raw mode, read frame by frame.
+
+    cava is started only the first time a frame without words needs it, so a
+    song whose lyrics are complete never pays for it. When cava is missing or
+    cannot capture the sink, the renderer falls back to its own quiet wave.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.values = []
+        self.process = None
+        self.started = False
+
+    def ensure(self):
+        if self.started:
+            return
+        self.started = True
+        if shutil.which("cava") is None:
+            return
+        config = os.path.join(CACHE_DIR, "cava.conf")
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(config, "w", encoding="utf-8") as file:
+                file.write(CAVA_CONFIG)
+            self.process = subprocess.Popen(
+                ["cava", "-p", config],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+        except OSError:
+            self.process = None
+            return
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for line in self.process.stdout:
+                frame = parse_levels(line)
+                if frame:
+                    with self.lock:
+                        self.values = frame
+        except (OSError, ValueError):
+            pass
+
+    def read(self):
+        with self.lock:
+            return tuple(self.values)
+
+    def stop(self):
+        process, self.process = self.process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+
+
+class Spectrum:
+    """Cava bars as block columns with slowly falling peak caps."""
+
+    DECAY = 0.06
+
+    def __init__(self):
+        self.peaks = []
+        self.silent_since = None
+
+    def draw(self, values, columns, rows, now):
+        if columns < 24 or rows < 8:
+            return []
+        count = max(6, min(48, int(columns * 0.9) // 3))
+        height = max(3, int(rows * 0.62))
+        if max(values, default=0.0) < 2.0:
+            # Paused playback and quiet passages would freeze the window; a
+            # low synthetic wave keeps it alive until the next sound.
+            if self.silent_since is None:
+                self.silent_since = now
+            if not values or now - self.silent_since > 1.5:
+                values = idle_levels(count, now)
+        else:
+            self.silent_since = None
+
+        levels = resample(values, count)
+        if len(self.peaks) != count:
+            self.peaks = [0] * count
+        step = max(1, int(height * 2 * self.DECAY))
+        peaks = []
+        for index, level in enumerate(levels):
+            pixels = int(round(min(1.0, max(0.0, level) / 100) * height * 2))
+            peaks.append(max(pixels, self.peaks[index] - step))
+        self.peaks = peaks
+
+        width = count * 3 - 1
+        grid = [[" "] * width for _ in range(height)]
+        caps = [[False] * width for _ in range(height)]
+        for index, (level, peak) in enumerate(zip(levels, peaks)):
+            pixels = int(round(min(1.0, max(0.0, level) / 100) * height * 2))
+            cells, half = divmod(pixels, 2)
+            x = index * 3
+            for level_row in range(min(cells, height)):
+                grid[height - 1 - level_row][x] = "\u2588"
+                grid[height - 1 - level_row][x + 1] = "\u2588"
+            if half and cells < height:
+                grid[height - 1 - cells][x] = "\u2584"
+                grid[height - 1 - cells][x + 1] = "\u2584"
+            if peak > pixels + 1:
+                cap_row = height - 1 - peak // 2
+                if 0 <= cap_row < height:
+                    grid[cap_row][x] = "\u2584"
+                    grid[cap_row][x + 1] = "\u2584"
+                    caps[cap_row][x] = caps[cap_row][x + 1] = True
+
+        pad = max(0, (columns - width) // 2)
+        tail = " " * max(0, columns - pad - width)
+        lines = []
+        for row, marks in zip(grid, caps):
+            text, current = [], False
+            for glyph, marked in zip(row, marks):
+                if marked != current:
+                    text.append(SGR_DIM if marked else SGR_NORMAL)
+                    current = marked
+                text.append(glyph)
+            if current:
+                text.append(SGR_NORMAL)
+            lines.append(" " * pad + "".join(text) + tail)
+        return lines
+
+
+# --------------------------------------------------------------------------- #
 # Drawing
 # --------------------------------------------------------------------------- #
 def terminal_size():
@@ -717,6 +918,29 @@ def terminal_size():
     return 24, 80
 
 
+def fit(line, columns):
+    """Cut a rendered line to `columns` printed cells, never into an escape.
+
+    Slicing the string by characters would eat the last letters of a phrase as
+    soon as it contains colour codes, which is why the words are measured here
+    by what the terminal actually prints.
+    """
+    if len(ESCAPE.sub("", line)) <= columns:
+        return line
+    out, used, index = [], 0, 0
+    while index < len(line) and used < columns:
+        match = ESCAPE.match(line, index)
+        if match is not None:
+            out.append(match.group())
+            index = match.end()
+            continue
+        out.append(line[index])
+        used += 1
+        index += 1
+    out.append(RESET)
+    return "".join(out)
+
+
 def draw(lines, rows, columns):
     """Draw the art block in the middle of the window.
 
@@ -728,7 +952,7 @@ def draw(lines, rows, columns):
     out = [CLEAR, HIDE_CURSOR, FOREGROUND]
     for offset, line in enumerate(lines[:rows]):
         out.append(f"\x1b[{top + offset + 1};1H\x1b[2K")
-        out.append(line[:columns] + RESET)
+        out.append(fit(line, columns) + RESET)
     sys.stdout.write("".join(out))
     sys.stdout.flush()
 
@@ -748,6 +972,8 @@ def run():
 
     clock = Clock()
     lyrics = Lyrics()
+    bands = Bands()
+    spectrum = Spectrum()
     signature = None
     size = (0, 0)
     painted = 0.0
@@ -792,12 +1018,21 @@ def run():
             # Repaint when the words change, when the window was moved or
             # resized, and now and then anyway: a terminal can lose part of its
             # content while a window is dragged, and a stale frame must not be
-            # left on screen until the next word happens to be sung.
-            if frame != signature or resized["flag"] or now - painted >= 1.0:
+            # left on screen until the next word happens to be sung. A frame
+            # without words is a live spectrum, so it is redrawn every tick.
+            animated = index < 0
+            if (
+                frame != signature
+                or resized["flag"]
+                or now - painted >= (0.05 if animated else 1.0)
+            ):
                 lines = []
                 if index >= 0:
                     parts = [part[2] for part in lyrics.ready[0][index][2]]
                     lines = styled_art(parts, styles, columns, rows)
+                else:
+                    bands.ensure()
+                    lines = spectrum.draw(bands.read(), columns, rows, now)
                 if not lines:
                     lines = art("♪", columns, rows)
                 draw(lines, rows, columns)
@@ -809,6 +1044,7 @@ def run():
     except KeyboardInterrupt:
         pass
     finally:
+        bands.stop()
         sys.stdout.write(WRAP + SHOW_CURSOR + RESET + ALT_OFF)
         sys.stdout.flush()
 

@@ -5,6 +5,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +138,67 @@ class StylesTest(unittest.TestCase):
         self.assertEqual(music.styles_at(self.parts, 4.0), [1, 2])
 
 
+class LevelsTest(unittest.TestCase):
+    def test_parse_levels(self):
+        self.assertEqual(music.parse_levels("0;12;100;\n"), [0.0, 12.0, 100.0])
+        self.assertEqual(music.parse_levels("junk"), [])
+
+    def test_resample_down_and_up(self):
+        values = [0, 10, 20, 30, 40, 50, 60, 70]
+        self.assertEqual(len(music.resample(values, 4)), 4)
+        self.assertEqual(music.resample(values, 4)[0], 10)
+        self.assertEqual(len(music.resample(values, 8)), 8)
+        self.assertEqual(music.resample(values, 8)[-1], 70)
+        self.assertEqual(music.resample([], 4), [])
+
+    def test_idle_levels_are_in_range(self):
+        values = music.idle_levels(32, 12.3)
+        self.assertEqual(len(values), 32)
+        self.assertTrue(all(0 <= value <= 100 for value in values))
+        self.assertGreater(max(values), 5)
+
+
+class BandsTest(unittest.TestCase):
+    def test_missing_cava_is_survivable(self):
+        bands = music.Bands()
+        with patch.object(music.shutil, "which", return_value=None):
+            bands.ensure()
+        self.assertEqual(bands.read(), ())
+        bands.stop()
+
+
+class SpectrumTest(unittest.TestCase):
+    def test_rows_fit_the_window(self):
+        lines = music.Spectrum().draw([50] * 64, 120, 30, 1.0)
+        self.assertTrue(lines)
+        self.assertLessEqual(len(lines), 30)
+        for line in lines:
+            self.assertLessEqual(len(music.ESCAPE.sub("", line)), 120)
+
+    def test_bars_are_drawn(self):
+        lines = music.Spectrum().draw([100] * 64, 120, 30, 1.0)
+        self.assertIn("\u2588", "".join(lines))
+
+    def test_silence_falls_back_to_the_wave(self):
+        spectrum = music.Spectrum()
+        spectrum.draw([0] * 64, 120, 30, 1.0)
+        lines = spectrum.draw([0] * 64, 120, 30, 3.0)
+        self.assertIn("\u2588", "".join(lines))
+
+    def test_tiny_window_is_skipped(self):
+        self.assertEqual(music.Spectrum().draw([50] * 64, 10, 4, 0.0), [])
+
+
+class FitTest(unittest.TestCase):
+    def test_escapes_are_not_counted_as_cells(self):
+        line = "ab\x1b[2mcd\x1b[22m\x1b[39mef"
+        self.assertEqual(music.fit(line, 4), "ab\x1b[2mcd" + music.RESET)
+
+    def test_short_line_is_untouched(self):
+        line = "\x1b[2mab"
+        self.assertEqual(music.fit(line, 10), line)
+
+
 class LyricsAtTest(unittest.TestCase):
     def test_groups_and_starts(self):
         lyrics = music.Lyrics()
@@ -169,6 +231,15 @@ class ArtTest(unittest.TestCase):
                 columns, 24,
             ):
                 self.assertLessEqual(len(plain(line)), columns)
+
+    def test_last_letter_survives_the_width_limit(self):
+        lines = music.styled_art(
+            ["the", "cheese"], [music.STYLE_NOW, music.STYLE_DIM], 120, 30
+        )
+        for line in lines:
+            visible = music.ESCAPE.sub("", line)
+            self.assertEqual(len(music.ESCAPE.sub("", music.fit(line, 120))),
+                             len(visible))
 
     def test_one_word_has_no_faint_codes(self):
         lines = music.styled_art(["Hello"], [music.STYLE_NOW], 80, 24)
