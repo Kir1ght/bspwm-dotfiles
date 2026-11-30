@@ -169,6 +169,17 @@ class IdleTest(unittest.TestCase):
         joined = "".join(music.idle_art(120, 30)[0])
         self.assertIn("\u2588", joined)
 
+    def test_full_windows_keep_the_picture(self):
+        # A window larger than the source used to fall under the coverage
+        # threshold and turn the whole animation blank.
+        for columns, rows in ((120, 30), (240, 60), (320, 90)):
+            frames = music.idle_art(columns, rows)
+            for index, lines in enumerate(frames):
+                ink = sum(
+                    1 for line in lines for ch in line if ch in "\u2588\u2580\u2584"
+                )
+                self.assertGreater(ink, 100, f"{columns}x{rows} frame {index}")
+
     def test_broken_data_is_survivable(self):
         with patch.object(music, "IDLE_DATA", "not base64!"):
             music.idle_frames.cache_clear()

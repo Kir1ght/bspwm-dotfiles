@@ -759,20 +759,27 @@ def area_spans(src, dst):
 
 
 def resample_bits(bits, spans_x, spans_y):
-    """One frame resampled by area coverage, still one bit per pixel."""
+    """One frame resampled by area coverage, still one bit per pixel.
+
+    The covered area is divided by the footprint of the destination pixel:
+    without that, every cell shrinks below the threshold as soon as the window
+    is larger than the source (a full-screen window went completely blank).
+    """
     src_w, _ = IDLE_GRID
     grid = []
     for row_spans in spans_y:
         row = []
         for column_spans in spans_x:
-            cover = 0.0
+            cover = total = 0.0
             for sy, weight_y in row_spans:
                 base = sy * src_w
                 for sx, weight_x in column_spans:
+                    weight = weight_x * weight_y
+                    total += weight
                     at = base + sx
                     if bits[at >> 3] & (0x80 >> (at & 7)):
-                        cover += weight_x * weight_y
-            row.append(cover >= 0.5)
+                        cover += weight
+            row.append(cover >= 0.5 * total)
         grid.append(row)
     return grid
 
