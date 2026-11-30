@@ -178,7 +178,7 @@ class SpectrumTest(unittest.TestCase):
     def test_the_spectrum_fills_the_window(self):
         lines = music.Spectrum().draw([50] * 64, 200, 30, 1.0)
         self.assertGreaterEqual(max(len(line.rstrip()) for line in lines), 160)
-        self.assertEqual(len(lines), int(30 * 0.78))
+        self.assertEqual(len(lines), int(30 * 0.70))
 
     def test_quiet_bands_are_lifted(self):
         spectrum = music.Spectrum()

@@ -858,8 +858,13 @@ class Spectrum:
     def draw(self, values, columns, rows, now):
         if columns < 24 or rows < 8:
             return []
-        count = max(8, min(96, int(columns * 0.92) // 3))
-        height = max(4, int(rows * 0.78))
+        # Few, thick bars: the same broad strokes as the block letters.
+        region = int(columns * 0.9)
+        count = max(8, min(14, region // 15))
+        pitch = region // count
+        bar = max(3, round(pitch * 0.56))
+        gap = pitch - bar
+        height = max(4, int(rows * 0.70))
 
         if max(values, default=0.0) < 2.0:
             # Paused playback and quiet passages would freeze the window; a
@@ -889,18 +894,18 @@ class Spectrum:
             ]
         levels = self.shown
 
-        width = count * 3 - 1
+        width = count * bar + (count - 1) * gap
         grid = [[" "] * width for _ in range(height)]
         for index, level in enumerate(levels):
             pixels = int(round(min(1.0, max(0.0, level) / 100) * height * 2))
             cells, half = divmod(pixels, 2)
-            x = index * 3
+            x = index * (bar + gap)
             for level_row in range(min(cells, height)):
-                grid[height - 1 - level_row][x] = "\u2588"
-                grid[height - 1 - level_row][x + 1] = "\u2588"
+                row = grid[height - 1 - level_row]
+                row[x:x + bar] = "\u2588" * bar
             if half and cells < height:
-                grid[height - 1 - cells][x] = "\u2584"
-                grid[height - 1 - cells][x + 1] = "\u2584"
+                row = grid[height - 1 - cells]
+                row[x:x + bar] = "\u2584" * bar
 
         pad = max(0, (columns - width) // 2)
         tail = " " * max(0, columns - pad - width)
