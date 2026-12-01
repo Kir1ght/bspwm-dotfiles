@@ -8,11 +8,14 @@
 #
 # Actions are emitted as Polybar action tags, so the icon and the label can
 # react differently to clicks from a single module.
+#
+# Icons are written as UTF-8 glyphs on purpose: Polybar runs its modules
+# with LC_ALL=C, and bash's $'\uXXXX' stays a literal "\uF241" there.
 
 set -uo pipefail
 
 COLORS="${XDG_CONFIG_HOME:-$HOME/.config}/polybar/colors.ini"
-BAT="/sys/class/power_supply/${BATTERY:-BAT0}"
+BAT="${POWER_SUPPLY_ROOT:-/sys/class/power_supply}/${BATTERY:-BAT0}"
 
 read_color() { awk -F' = ' -v key="$1" '$1 == key {print $2; exit}' "$COLORS" 2>/dev/null; }
 accent=$(read_color accent)
@@ -33,18 +36,18 @@ profile=$(busctl --system get-property net.hadess.PowerProfiles \
           sed -n 's/^s "\(.*\)"$/\1/p')
 
 if [[ $status == Charging ]]; then
-    icon=$'\uf1e6'   # fa-plug
+    icon=   # fa-plug
     icon_color=$accent
 else
     case $profile in
-        power-saver) icon=$'\uf06c'; icon_color=$accent ;;   # fa-leaf, like Eco
-        performance) icon=$'\uf0e7'; icon_color=$accent ;;   # fa-bolt, like Perf
+        power-saver) icon=; icon_color=$accent ;;   # fa-leaf, like Eco
+        performance) icon=; icon_color=$accent ;;   # fa-bolt, like Perf
         *)
-            if   (( capacity >= 88 )); then icon=$'\uf240'
-            elif (( capacity >= 63 )); then icon=$'\uf241'
-            elif (( capacity >= 38 )); then icon=$'\uf242'
-            elif (( capacity >= 13 )); then icon=$'\uf243'
-            else                            icon=$'\uf244'
+            if   (( capacity >= 88 )); then icon=
+            elif (( capacity >= 63 )); then icon=
+            elif (( capacity >= 38 )); then icon=
+            elif (( capacity >= 13 )); then icon=
+            else                            icon=
             fi
             icon_color=$fg
             ;;

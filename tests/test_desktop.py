@@ -585,6 +585,19 @@ printf '%s\\n' "$@" >"$HOME/lock-args"
         subprocess.run(["sh", str(self.home / ".fehbg")], env=self.env, check=True)
         self.assertEqual((self.home / "feh-applied").read_text(), str(image))
 
+    def test_battery_glyphs_do_not_depend_on_the_locale(self):
+        supply = self.home / "power_supply/BAT0"
+        supply.mkdir(parents=True)
+        (supply / "capacity").write_text("66\n")
+        (supply / "status").write_text("Discharging\n")
+        self.stub("busctl", "exit 1\n")
+        env = dict(self.env, LC_ALL="C", POWER_SUPPLY_ROOT=str(self.home / "power_supply"))
+        result = subprocess.run([str(ROOT / "bin" / "polybar-battery")], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\uf241", result.stdout)
+        self.assertNotIn("\\u", result.stdout)
+
     def test_hdmi_mirrors_at_a_shared_mode(self):
         self.stub("bspc", "exit 0\n")
         self.stub("xrandr", """case "$1" in
