@@ -585,14 +585,17 @@ printf '%s\\n' "$@" >"$HOME/lock-args"
         subprocess.run(["sh", str(self.home / ".fehbg")], env=self.env, check=True)
         self.assertEqual((self.home / "feh-applied").read_text(), str(image))
 
-    def test_hdmi_mirror_modes(self):
+    def test_hdmi_mirrors_at_a_shared_mode(self):
+        self.stub("bspc", "exit 0\n")
         self.stub("xrandr", """case "$1" in
 --query) cat <<'EOF'
-eDP-1 connected primary 2560x1600+0+0
+eDP-1 connected primary 2560x1600+1600+0
    2560x1600     180.00*+ 60.00
    1920x1080      60.00
-HDMI-1-0 connected
-   1920x1080      60.00+
+HDMI-1-0 connected 1600x900+0+0
+   1600x900      60.00+
+   1440x900      74.98 59.89
+   1920x1080     60.00 50.00
 EOF
 ;;
 *) printf '%s\\n' "$*" >"$HOME/randr-args";;
@@ -600,15 +603,112 @@ esac
 """)
         result = self.run_script("hdmi", "mirror")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--scale-from 2560x1600 --pos 0x0", (self.home / "randr-args").read_text())
-        result = self.run_script("hdmi", "mirror", "--common")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("--scale-from", (self.home / "randr-args").read_text())
-        self.assertIn("--output eDP-1 --mode 1920x1080", (self.home / "randr-args").read_text())
+        args = (self.home / "randr-args").read_text()
+        self.assertIn("--output eDP-1 --mode 1920x1080", args)
+        self.assertIn("--output HDMI-1-0 --mode 1920x1080", args)
+        self.assertNotIn("--scale-from", args)
+        self.assertEqual((self.home / "hdmi-_90").read_text().split(), ["2560x1600", "180.00"])
+
         result = self.run_script("hdmi", "off")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--output eDP-1 --mode 2560x1600 --rate 180.00",
-                      (self.home / "randr-args").read_text())
+        args = (self.home / "randr-args").read_text()
+        self.assertIn("--output HDMI-1-0 --off", args)
+        self.assertIn("--output eDP-1 --mode 2560x1600 --rate 180.00", args)
+        self.assertFalse((self.home / "hdmi-_90").exists())
+
+    def test_hdmi_falls_back_to_scaling_without_a_shared_mode(self):
+        self.stub("bspc", "exit 0\n")
+        self.stub("xrandr", """case "$1" in
+--query) cat <<'EOF'
+eDP-1 connected primary 2560x1600+0+0
+   2560x1600     180.00*+
+   1920x1080      60.00
+HDMI-1-0 connected 1366x768+0+0
+   1366x768      60.00+
+EOF
+;;
+*) printf '%s\\n' "$*" >"$HOME/randr-args";;
+esac
+""")
+        result = self.run_script("hdmi", "mirror", "--common")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.home / "randr-args").exists())
+        result = self.run_script("hdmi", "mirror")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.home / "randr-args").read_text()
+        self.assertIn("--scale-from 2560x1600", args)
+        self.assertIn("--output HDMI-1-0 --mode 1366x768", args)
+
+    def test_hdmi_toggle_follows_the_actual_layout(self):
+        self.stub("bspc", "exit 0\n")
+        base = """case "$1" in
+--query) cat <<'EOF'
+eDP-1 connected primary @INTERNAL@
+   2560x1600     180.00*+ 60.00
+   1920x1080      60.00 50.00
+HDMI-1-0 connected @EXTERNAL@
+   1600x900      60.00+
+   1920x1080     60.00 50.00
+EOF
+;;
+*) printf '%s\\n' "$*" >"$HOME/randr-args";;
+esac
+"""
+
+        def layout(internal, external):
+            return base.replace("@INTERNAL@", internal).replace("@EXTERNAL@", external)
+
+        self.stub("xrandr", layout("2560x1600+0+0", "1600x900+2560+0"))
+        result = self.run_script("hdmi", "toggle")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.home / "randr-args").read_text()
+        self.assertIn("--output eDP-1 --mode 1920x1080", args)
+        self.assertNotIn("--off", args)
+
+        self.stub("xrandr", layout("1920x1080+0+0", "1920x1080+0+0"))
+        result = self.run_script("hdmi", "toggle")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--output HDMI-1-0 --off", (self.home / "randr-args").read_text())
+
+    def test_hdmi_watch_mirrors_a_freshly_plugged_screen(self):
+        self.stub("bspc", "echo 'monitor_add HDMI-1-0'\n")
+        self.stub("hdmi", 'printf "%s\\n" "$*" >"$HOME/hdmi-call"\n')
+        self.stub("xrandr", """cat <<'EOF'
+eDP-1 connected primary 2560x1600+0+0
+   2560x1600     60.00*+
+HDMI-1-0 connected 1600x900+0+0
+   1600x900      60.00+
+EOF
+""")
+        self.env["HDMI_WATCH_DELAY"] = "0"
+        self.env["HDMI_WATCH_ONCE"] = "1"
+        result = self.run_script("hdmi-watch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "hdmi-call").read_text().strip(), "mirror")
+
+        self.stub("xrandr", """cat <<'EOF'
+eDP-1 connected primary 1440x900+0+0
+HDMI-1-0 connected 1440x900+0+0
+EOF
+""")
+        (self.home / "hdmi-call").unlink()
+        result = self.run_script("hdmi-watch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.home / "hdmi-call").exists())
+
+    def test_hdmi_watch_restores_the_laptop_mode_on_unplug(self):
+        self.stub("bspc", "echo 'monitor_remove HDMI-1-0'\n")
+        self.stub("hdmi", 'printf "%s\\n" "$*" >"$HOME/hdmi-call"\n')
+        self.stub("xrandr", """cat <<'EOF'
+eDP-1 connected primary 1440x900+0+0
+HDMI-1-0 disconnected (normal left inverted right x axis y axis)
+EOF
+""")
+        self.env["HDMI_WATCH_DELAY"] = "0"
+        self.env["HDMI_WATCH_ONCE"] = "1"
+        result = self.run_script("hdmi-watch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "hdmi-call").read_text().strip(), "off")
 
     def test_hid_fallback_bounds(self):
         reply = bytearray(17)

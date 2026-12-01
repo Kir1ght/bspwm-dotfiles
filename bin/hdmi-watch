@@ -1,0 +1,54 @@
+#!/bin/sh
+# Автоматический дубляж: воткнул кабель — зеркало включилось, выдернул —
+# ноутбук вернулся в свой режим.
+#
+# Запускается из bspwmrc. Реагируем только на появление/пропажу монитора,
+# поэтому ручной выбор (hdmi off / hdmi extend) не перебивается при обычной
+# работе: он держится до следующего подключения кабеля. Подписка
+# перезапускается сама, если bspwm перезагрузили (bspc wm -r).
+set -u
+export LC_ALL=C
+
+delay=${HDMI_WATCH_DELAY:-1}
+once=${HDMI_WATCH_ONCE:-0}
+
+geometry() {
+    printf '%s\n' "$1" | awk -v name="$2" '$1 == name && $2 == "connected" {
+        for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+[+-]/) {print $i; exit}
+    }'
+}
+connected() {
+    printf '%s\n' "$1" |
+        awk -v pattern="$2" '$2 == "connected" && $1 ~ pattern {print $1; exit}'
+}
+
+while :; do
+    bspc subscribe monitor_add monitor_remove | while read -r event _; do
+        sleep "$delay"
+        query=$(timeout -k 1 3 xrandr -q 2>/dev/null) || continue
+        external=$(connected "$query" '^(HDMI|DFP|DP-[0-9]+-[0-9]+)')
+        internal=$(connected "$query" '^(eDP|LVDS)')
+        [ -n "$internal" ] || continue
+        case "$event" in
+            monitor_add)
+                [ -n "$external" ] || continue
+                # Только включённый выход: выключенный кабелем не считаем,
+                # иначе hdmi off тут же отменялся бы.
+                [ -n "$(geometry "$query" "$external")" ] || continue
+                # Уже дублируется — второй раз не трогаем.
+                [ "$(geometry "$query" "$external")" != "$(geometry "$query" "$internal")" ] ||
+                    continue
+                hdmi mirror >/dev/null 2>&1 || true
+                ;;
+            monitor_remove)
+                # Выдернули кабель: вернуть родной режим матрицы. При
+                # дубляже выход остаётся подключённым, так что слияние
+                # мониторов сюда не попадает.
+                [ -n "$external" ] && continue
+                hdmi off >/dev/null 2>&1 || true
+                ;;
+        esac
+    done
+    [ "$once" = 1 ] && exit 0
+    sleep 2
+done

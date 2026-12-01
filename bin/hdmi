@@ -1,38 +1,48 @@
 #!/usr/bin/env bash
-# Управление внешним HDMI-экраном (выход на дискретной NVIDIA).
+# Управление внешним экраном (HDMI/DisplayPort на дискретной NVIDIA).
+#
+# Дублирование адаптивное: если у внешнего экрана есть общий с матрицей
+# видеорежим, оба переключаются на него и кадр идёт пиксель в пиксель.
+# Масштабирование (--scale-from) на PRIME часто не применяется: картинка не
+# сжимается, а обрезается по левому верхнему углу. Поэтому масштаб — только
+# запасной вариант, когда общего режима нет, и включается явно через --scale.
 set -u
-
 export LC_ALL=C
+
 X() { timeout -k 1 6 xrandr "$@"; }
+wm() { timeout -k 1 1 bspc "$@"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
 hdmi — внешний экран (HDMI на NVIDIA)
 
-  hdmi on       дублировать экран
-  hdmi off      отключить HDMI
-  hdmi toggle   включить зеркало или отключить HDMI (Super+Shift+O)
-  hdmi mirror   дублировать экран
-  hdmi mirror --common  дублировать без масштабирования (общий видеорежим)
-  hdmi extend   расширить рабочий стол вправо
-  hdmi 4k       включить 3840x2160@30
-  hdmi status   что подключено
-  hdmi help     эта справка
+  hdmi mirror              дублировать экран (общий режим, без масштаба)
+  hdmi mirror --common     то же, но требовать общий режим
+  hdmi mirror --scale      дублировать с масштабом (может обрезать на PRIME)
+  hdmi on                  синоним mirror
+  hdmi off                 отключить внешний экран, вернуть режим ноутбука
+  hdmi toggle              зеркало ↔ выключено (Super + Shift + O)
+  hdmi extend              расширить рабочий стол вправо
+  hdmi 4k                  включить 3840x2160@30, если экран умеет
+  hdmi status              что подключено и как настроено
+  hdmi help                эта справка
 EOF
 }
 
 action=${1:-status}
-common=${2:-}
+option=${2:-}
 case "$action" in
   help|-h|--help) usage; exit 0 ;;
   on|mirror|off|toggle|extend|4k|uhd|status) ;;
   *) usage >&2; exit 2 ;;
 esac
-[[ -z $common || ($action == mirror && $common == --common && $# == 2) ]] || {
-    usage >&2
-    exit 2
-}
+case "$option" in
+  "") ;;
+  --common|--scale)
+    [[ $action == mirror || $action == on ]] || { usage >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
 
 if [[ $action != status ]]; then
     exec 9>"${XDG_RUNTIME_DIR:-/tmp}/xrandr.lock"
@@ -42,19 +52,21 @@ if [[ $action != status ]]; then
 fi
 query=$(X --query) || fail "X не отвечает"
 if [[ $action == status ]]; then
-    awk '$2 == "connected" || $1 ~ /^HDMI-/' <<<"$query"
+    awk '$2 == "connected" || $1 ~ /^(HDMI|DFP|DP-[0-9]+-[0-9]+)/' <<<"$query"
     exit 0
 fi
 
-external() { awk '$1 ~ /^HDMI-/ && $2 == "connected" {print $1; exit}' <<<"$query"; }
+external() {
+    awk '$2 == "connected" && $1 ~ /^(HDMI|DFP|DP-[0-9]+-[0-9]+)/ { print $1; exit }' <<<"$query"
+}
 e=$(external)
-if [[ -z $e && $action != off ]] && ! grep -q '^HDMI-' <<<"$query"; then
+if [[ -z $e && $action != off ]] && ! grep -qE '^(HDMI|DFP|DP-[0-9]+-[0-9]+)' <<<"$query"; then
     "$(dirname -- "$0")/hdmi-present" setup || fail "NVIDIA HDMI недоступен в текущем X"
     query=$(X --query) || fail "X не отвечает"
     e=$(external)
 fi
 if [[ -z $e && $action != off ]]; then
-    fail "HDMI-экран не обнаружен: проверь кабель и выбранный вход"
+    fail "Внешний экран не обнаружен: проверь кабель и выбранный вход"
 fi
 i=$(awk '$1 ~ /^(eDP|LVDS)/ && $2 == "connected" {print $1; exit}' <<<"$query")
 [[ -n $i ]] || fail "Встроенный экран не найден"
@@ -70,28 +82,74 @@ mode() {
         selected && /^[[:space:]]+[0-9]/ && index($0, marker) {print $1; exit}
     ' <<<"$query"
 }
-active_rate() {
+modes_of() {
     awk -v name="$1" '
-        /^[^[:space:]]/ { selected = ($1 == name && $2 == "connected") }
-        selected && /^[[:space:]]+[0-9]/ {
-            for (i = 2; i <= NF; i++) if ($i ~ /\*/) { gsub(/[+*]/, "", $i); print $i; exit }
-        }
+        /^[^[:space:]]/ { selected = ($1 == name) }
+        selected && /^[[:space:]]+[0-9]+x[0-9]+[[:space:]]/ {print $1}
     ' <<<"$query"
 }
-common_mode() {
-    awk -v internal="$i" -v external="$e" -v current="$1" '
-        /^[^[:space:]]/ { selected = ($2 == "connected" ? $1 : "") }
-        /^[[:space:]]+[0-9]+x[0-9]+[[:space:]]/ {
-            if (selected == internal) supported[$1] = 1
-            if (selected == external) hdmi[++n] = $1
-        }
-        END {
-            for (j = 1; j <= n; j++) if (hdmi[j] in supported) {
-                if (hdmi[j] == current) { print current; exit }
-                if (hdmi[j] == "1920x1080" || !choice) choice = hdmi[j]
-            }
-            if (choice) print choice
+rates_of() {
+    awk -v name="$1" -v mode="$2" '
+        /^[^[:space:]]/ { selected = ($1 == name) }
+        selected && $1 == mode {
+            for (i = 2; i <= NF; i++) { r = $i; gsub(/[*+]/, "", r); printf "%s ", r }
         }' <<<"$query"
+}
+active_rate() {
+    awk -v name="$1" '
+        /^[^[:space:]]/ { selected = ($1 == name) }
+        selected && /^[[:space:]]+[0-9]+x[0-9]+[[:space:]]/ {
+            for (i = 2; i <= NF; i++) if ($i ~ /\*/) { r = $i; gsub(/[*+]/, "", r); print r; exit }
+        }' <<<"$query"
+}
+# Largest resolution both outputs can show, or nothing.
+common_mode() {
+    local internal external
+    internal=$(modes_of "$1")
+    external=$(modes_of "$2")
+    awk -v internal_modes="$internal" -v external_modes="$external" 'BEGIN {
+        n = split(internal_modes, have)
+        for (i = 1; i <= n; i++) supported[have[i]] = 1
+        m = split(external_modes, list)
+        best = ""; best_area = 0
+        for (i = 1; i <= m; i++) {
+            if (!(list[i] in supported)) continue
+            split(list[i], d, "x"); area = d[1] * d[2]
+            if (area > best_area) { best_area = area; best = list[i] }
+        }
+        print best
+    }'
+}
+# Rate closest to the wanted one (50/60 for TVs, 60/75 for monitors).
+pick_rate() {
+    awk -v rates="$1" -v want="$2" 'BEGIN {
+        n = split(rates, list)
+        best = ""; best_diff = -1
+        for (i = 1; i <= n; i++) {
+            diff = list[i] + 0 - want; if (diff < 0) diff = -diff
+            if (best_diff < 0 || diff < best_diff) { best_diff = diff; best = list[i] }
+        }
+        print best
+    }'
+}
+# Keep the current rate when the mode supports it (high-refresh panel).
+rate_or_active() {
+    local rates active r
+    rates=$(rates_of "$1" "$2")
+    active=$(active_rate "$1")
+    if [[ -n $rates ]]; then
+        for r in $rates; do
+            [[ $r == "$active" ]] && { printf '%s' "$active"; return; }
+        done
+        pick_rate "$rates" 60
+    fi
+}
+remember() {
+    # Native laptop mode, so `off` can put it back exactly as it was.
+    # $1 native mode, $2 native rate, $3 mode we are switching to.
+    [[ -n $1 && $3 != "$1" ]] || return 0
+    [[ -e $state ]] && return 0
+    mkdir -p -- "${state%/*}" && printf '%s %s\n' "$1" "$2" >"$state"
 }
 refresh_bar() {
     # Recompute whether this is a clone or a separate monitor. Don't show a
@@ -100,8 +158,62 @@ refresh_bar() {
     [[ ! -x $launch ]] || "$launch" --reload </dev/null >/dev/null 2>&1 9>&- &
 }
 
+mirror_common() {
+    local shared ri re args native native_rate
+    shared=$(common_mode "$i" "$e")
+    [[ -n $shared ]] || return 1
+    native=$(mode "$i" '*')
+    native_rate=$(active_rate "$i")
+    ri=$(rate_or_active "$i" "$shared")
+    re=$(pick_rate "$(rates_of "$e" "$shared")" 60)
+    args=(--output "$i" --mode "$shared" --transform none --primary --pos 0x0)
+    [[ -z $ri ]] || args+=(--rate "$ri")
+    args+=(--output "$e" --mode "$shared" --transform none --brightness 1 --pos 0x0)
+    [[ -z $re ]] || args+=(--rate "$re")
+    X "${args[@]}" || return 1
+    remember "$native" "$native_rate" "$shared"
+    echo "Дублирование: $i и $e → $shared (без масштаба)"
+}
+
+mirror_scale() {
+    local native native_rate rate preferred output
+    native=$(mode "$i" '*')
+    [[ -n $native ]] || native=$(mode "$i" '+')
+    native_rate=$(active_rate "$i")
+    # If a common-mode mirror shrank the laptop screen earlier, scale from the
+    # real native mode instead of from the shrunken desktop.
+    if [[ -r $state ]] && read -r saved_mode saved_rate <"$state" &&
+       [[ $saved_mode =~ ^[0-9]+x[0-9]+$ ]]; then
+        native=$saved_mode
+        native_rate=$saved_rate
+    fi
+    [[ $native =~ ^[0-9]+x[0-9]+$ ]] || fail "Не удалось определить разрешение ноутбука"
+    preferred=$(mode "$e" '+')
+    if awk -v name="$e" '
+        /^[^[:space:]]/ { selected = ($1 == name && $2 == "connected") }
+        selected && /^[[:space:]]+1920x1080[[:space:]]/ {
+            for (i = 2; i <= NF; i++) if ($i + 0 >= 59 && $i + 0 <= 60) found = 1
+        }
+        END { exit !found }' <<<"$query"; then
+        output=(--mode 1920x1080 --rate 60)
+    elif [[ -n $preferred ]]; then
+        output=(--mode "$preferred")
+    else
+        output=(--auto)
+    fi
+    rate=()
+    [[ -z $native_rate ]] || rate=(--rate "$native_rate")
+    X --output "$i" --mode "$native" "${rate[@]}" --transform none --primary --pos 0x0 \
+      --output "$e" "${output[@]}" --brightness 1 --scale-from "$native" --pos 0x0 \
+      || fail "X/NVIDIA не принял режим дублирования"
+    remember "$native" "$native_rate" "$native"
+    echo "Дублирование с масштабом: $i → $e"
+    echo "Внимание: на PRIME масштаб может не примениться, и второй экран покажет только часть кадра." >&2
+}
+
 if [[ $action == toggle ]]; then
-    if [[ -n $(geometry "$e") ]]; then
+    if [[ -e $state ]] ||
+       { [[ -n $(geometry "$e") ]] && [[ $(geometry "$e") == "$(geometry "$i")" ]]; }; then
         action=off
     else
         action=mirror
@@ -110,43 +222,15 @@ fi
 
 case "$action" in
   on|mirror)
-    # Keep the internal desktop size. Place a scaled view of the entire
-    # desktop at the same origin instead of clipping it to HDMI's resolution.
-    internal=$(mode "$i" '*')
-    [[ -n $internal ]] || internal=$(mode "$i" '+')
-    [[ $internal =~ ^[0-9]+x[0-9]+$ ]] || fail "Не удалось определить разрешение ноутбука"
-    internal_rate=$(active_rate "$i")
-    if [[ $common == --common ]]; then
-        shared=$(common_mode "$internal")
-        [[ -n $shared ]] || fail "У экранов нет общего видеорежима"
-        X --output "$i" --mode "$shared" --transform none --primary --pos 0x0 \
-          --output "$e" --mode "$shared" --brightness 1 --transform none --pos 0x0 \
-          || fail "X/NVIDIA не принял общий видеорежим"
-        if [[ $shared != "$internal" && ! -e $state ]]; then
-            mkdir -p -- "${state%/*}" && printf '%s %s\n' "$internal" "$internal_rate" >"$state"
-        fi
+    command -v bspc >/dev/null 2>&1 && wm config merge_overlapping_monitors true
+    if [[ $option == --common ]]; then
+        mirror_common || fail "У экранов нет общего видеорежима — попробуй hdmi mirror --scale"
+    elif [[ $option == --scale ]]; then
+        mirror_scale
     else
-      preferred=$(mode "$e" '+')
-      if awk -v name="$e" '
-        /^[^[:space:]]/ { selected = ($1 == name && $2 == "connected") }
-        selected && /^[[:space:]]+1920x1080[[:space:]]/ {
-            for (i = 2; i <= NF; i++) if ($i + 0 >= 59 && $i + 0 <= 60) found = 1
-        }
-        END { exit !found }' <<<"$query"; then
-        output=(--mode 1920x1080 --rate 60)
-      elif [[ -n $preferred ]]; then
-        output=(--mode "$preferred")
-      else
-        output=(--auto)
-      fi
-      rate=()
-      [[ -z $internal_rate ]] || rate=(--rate "$internal_rate")
-      X --output "$i" --mode "$internal" "${rate[@]}" --transform none --primary --pos 0x0 \
-      --output "$e" "${output[@]}" --brightness 1 --scale-from "$internal" --pos 0x0 \
-      || fail "X/NVIDIA не принял режим дублирования"
+        mirror_common || mirror_scale
     fi
-    refresh_bar
-    echo "Дублирование: $i → $e" ;;
+    refresh_bar ;;
   off)
     restore=()
     if [[ -r $state ]] && read -r old_mode old_rate <"$state" &&
@@ -155,12 +239,15 @@ case "$action" in
         [[ ! $old_rate =~ ^[0-9]+([.][0-9]+)?$ ]] || restore+=(--rate "$old_rate")
     fi
     disable=()
-    [[ -z $e ]] || disable=(--output "$e" --off --transform none)
+    if [[ -n $e ]] && [[ -n $(geometry "$e") ]]; then
+        disable=(--output "$e" --off --transform none)
+    fi
     if ((${#disable[@]} + ${#restore[@]})); then
-        X "${disable[@]}" "${restore[@]}" || fail "Не удалось отключить HDMI"
+        X "${disable[@]}" "${restore[@]}" || fail "Не удалось отключить внешний экран"
     fi
     rm -f -- "$state"
-    refresh_bar ;;
+    refresh_bar
+    echo "Внешний экран отключён" ;;
   extend|4k|uhd)
     output=(--auto)
     [[ $action == extend ]] || output=(--mode 3840x2160 --rate 30)

@@ -150,13 +150,28 @@ The HDMI port is wired to the discrete NVIDIA GPU, while the internal panel
 and the X session run on the AMD iGPU. X cannot see the port until the NVIDIA
 outputs are attached as a PRIME display-offload sink.
 
-Plug in the cable and press `Super + Shift + O` to mirror the desktop or
-turn HDMI off. `hdmi mirror` scales the whole laptop desktop to the external
-output; it never moves or fullscreens a window. If a projector shows a
-stale frame or rejects scaling, try `hdmi mirror --common`: both displays
-use a common mode without a transform. `hdmi off` restores the original
-laptop mode. For a separate desktop use `hdmi extend`; the old fullscreen
-window workflow is still available as `hdmi-present on --window`.
+Just plug the cable in: `hdmi-watch` (started by `bspwmrc`) mirrors the
+projector as soon as it appears, and a fresh session that starts with the
+cable already connected is mirrored from the beginning. Pulling the cable out
+restores the laptop mode. `Super + Shift + O` toggles mirroring by hand; no
+terminal is needed for any of this.
+
+`hdmi mirror` looks for the biggest video mode both screens share and puts
+both on it, so the projector shows the laptop picture 1:1 with no cropping.
+A projector with another resolution is handled the same way: the laptop
+switches to that mode for as long as the cable is in. If the two screens have
+no mode in common, `hdmi` falls back to `--scale-from` and says so.
+
+Scaling on PRIME is unreliable: the GPU may skip the transform and show only
+the top-left corner of the desktop, which looks like a hard crop. That is why
+a shared mode is preferred. Force it with `hdmi mirror --common`, or force
+scaling with `hdmi mirror --scale` (only for screens that share no mode).
+
+`hdmi toggle` mirrors when the external screen is off, extended or at
+another position, and turns it off when it already duplicates the laptop.
+`hdmi off` restores the exact laptop mode that was active before mirroring.
+`hdmi extend` keeps a separate desktop to the right; the old fullscreen window
+workflow is still available as `hdmi-present on --window`.
 
 `hdmi status` shows the connectors; `hdmi-gpu status` distinguishes the
 running X server from the policy for the next login. `hdmi-gpu on|off`

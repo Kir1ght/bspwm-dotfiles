@@ -27,6 +27,23 @@ command -v screen-wake >/dev/null 2>&1 && timeout -k 1 4 screen-wake >/dev/null 
 command -v hdmi-present >/dev/null 2>&1 && hdmi-present setup >/dev/null 2>&1
 sh "$HOME/.config/bspwm/dual_monitors.sh"
 
+# A duplication (HDMI mirror) is one picture on two outputs. When both outputs
+# cover the same rectangle, bspwm must treat them as a single monitor,
+# otherwise every desktop is split between the two.
+bspc config merge_overlapping_monitors true
+
+# Fresh session with the HDMI cable already in: start mirrored. On a reload the
+# layout already exists, so a deliberate `hdmi off` or `hdmi extend` survives.
+fresh_layout=0
+if [ "$(bspc query -D --names 2>/dev/null)" = Desktop ] &&
+   ! bspc query -N -n .window >/dev/null 2>&1; then
+    fresh_layout=1
+fi
+if [ "$fresh_layout" = 1 ] && command -v hdmi >/dev/null 2>&1 &&
+   xrandr -q 2>/dev/null | awk '$2 == "connected" && $1 ~ /^HDMI-/ {found=1} END {exit !found}'; then
+    hdmi mirror >/dev/null 2>&1 || true
+fi
+
 # Palette generated from the current wallpaper (falls back to Dracula)
 [ -f "$HOME/.config/bspwm/colors.sh" ] && . "$HOME/.config/bspwm/colors.sh"
 
@@ -117,6 +134,10 @@ background "$HOME/bin/refresh-auto" --monitor
 
 # Run polybar
 "$safe_exec" "$HOME/.config/polybar/launch.sh" --ensure
+
+# Mirror the projector as soon as its cable is plugged in mid-session. A manual
+# `hdmi off` / `hdmi extend` stays in force until the cable is plugged again.
+running hdmi-watch || background "$HOME/.local/bin/hdmi-watch"
 
 # launch notification daemon (once; bspwmrc also runs on reload)
 running dunst || background dunst -config "$HOME/.config/bspwm/dunstrc"
