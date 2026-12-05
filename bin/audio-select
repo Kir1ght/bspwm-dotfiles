@@ -7,10 +7,12 @@ flock -n 9 || exit 0
 
 CURRENT_SINK=$(pactl get-default-sink)
 
-# Retrieve all sinks robustly (works for ALSA, USB, and BlueZ/Bluetooth)
+# Retrieve all sinks robustly (works for ALSA, USB, and BlueZ/Bluetooth).
+# EasyEffects exposes a virtual sink; it is not a hardware output and selecting
+# it here would only fight EasyEffects' own routing, so leave it out.
 MAP=$(pactl list sinks | awk '
     /^Sink #[0-9]+/ {
-        if (sink_name != "" && desc != "") {
+        if (sink_name != "" && desc != "" && !hidden(sink_name)) {
             print format_entry(desc, sink_name)
         }
         sink_name = ""
@@ -42,8 +44,11 @@ MAP=$(pactl list sinks | awk '
         }
         return label " | " n
     }
+    function hidden(n) {
+        return n ~ /^easyeffects_/
+    }
     END {
-        if (sink_name != "" && desc != "") {
+        if (sink_name != "" && desc != "" && !hidden(sink_name)) {
             print format_entry(desc, sink_name)
         }
     }

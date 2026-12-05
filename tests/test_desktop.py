@@ -650,6 +650,37 @@ cat >"$HOME/rofi-stdin"
         self.assertNotIn("Cafe:Bar", args)
         self.assertNotIn("90%", args)
 
+    def test_audio_menu_hides_the_easyeffects_virtual_sink(self):
+        self.stub("pactl", r"""case "$1" in
+get-default-sink) echo bluez_output.test ;;
+list) cat <<'EOF'
+Sink #1
+    Name: alsa_output.pci-0000_06_00.6.analog-stereo
+    Description: Analog
+    device.description = "Laptop Speakers"
+Sink #2
+    Name: easyeffects_sink
+    Description: Easy Effects
+    device.description = "Easy Effects Sink"
+Sink #3
+    Name: bluez_output.test
+    Description: Bluetooth
+    device.description = "FIIO BTR11"
+EOF
+;;
+*) exit 1 ;;
+esac
+""")
+        self.stub("rofi", r"""cat >"$HOME/rofi-stdin"
+""")
+        result = self.run_script("audio-select")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = (self.home / "rofi-stdin").read_text()
+        self.assertIn("Laptop Speakers", entries)
+        self.assertIn("FIIO BTR11", entries)
+        self.assertNotIn("Easy Effects", entries)
+        self.assertEqual(len([line for line in entries.splitlines() if line]), 2)
+
     def test_bluetooth_menu_marks_connected_and_paired_devices(self):
         self.stub("bluetoothctl", """case "$*" in
 "devices Connected") echo "Device AA:BB:CC:DD:EE:01 FIIO" ;;
