@@ -151,6 +151,12 @@ running redshift || background redshift
 running picom || background picom --config "$HOME/.config/bspwm/picom_configurations/1.conf"
 
 # == autostart ==
+# EasyEffects: restore the last output preset. Service mode keeps the window
+# closed; skip it when a GUI instance is already running.
+if command -v easyeffects >/dev/null 2>&1 && ! running easyeffects; then
+    background easyeffects --service-mode
+fi
+
 if command -v ksnip >/dev/null 2>&1 && ! running ksnip; then
     background ksnip
 fi
