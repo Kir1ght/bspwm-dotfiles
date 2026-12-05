@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Battery label with a power-profile indicator for Polybar.
 #
-# The profile is always shown, including while charging: an Eco/Perf/Bal icon
-# and name in accent, then the battery level, a plug when the laptop is on
-# power, and the percentage. Left click on the profile cycles it (balanced ->
-# performance -> power-saver); left click on the battery/percentage opens the
-# Rofi battery menu (bin/battery-menu).
+# The battery position shows the plug while charging (instead of the level
+# glyph) and the usual capacity ramp otherwise. The power profile is a separate
+# icon/name in front of it: Eco (leaf) and Perf (bolt) are visible even while
+# charging; balanced adds nothing, so a charging laptop shows just the plug.
+# Clicking the profile or the plug cycles balanced -> performance -> power-saver;
+# clicking the percentage opens the Rofi battery menu (bin/battery-menu).
 #
-# Actions are emitted as Polybar action tags, so the icon and the label can
-# react differently to clicks from a single module.
+# Actions are emitted as Polybar action tags, so the parts can react
+# differently to clicks from one module.
 #
 # Icons are written as UTF-8 glyphs on purpose: Polybar runs its modules
 # with LC_ALL=C, and bash's $'\uXXXX' stays a literal "\uF241" there.
@@ -38,8 +39,7 @@ profile=$(busctl --system get-property net.hadess.PowerProfiles \
           /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile 2>/dev/null |
           sed -n 's/^s "\(.*\)"$/\1/p')
 
-# Battery glyph always reflects the charge; the plug is an extra marker, so
-# charging no longer hides the level or the power profile.
+# Battery glyph for the on-battery case.
 if   (( capacity >= 88 )); then battery_icon=
 elif (( capacity >= 63 )); then battery_icon=
 elif (( capacity >= 38 )); then battery_icon=
@@ -49,25 +49,27 @@ fi
 
 battery_color=$fg
 (( capacity <= 10 )) && [[ $status != Charging ]] && battery_color=$red
-[[ $status == Charging ]] && battery_color=$accent
 
-profile_icon=""
-profile_name=""
+# Profile part: balanced deliberately has none, so a charging laptop in the
+# default mode shows only the plug.
+profile_part=""
 case $profile in
-    power-saver) profile_icon=; profile_name=Eco ;;   # fa-leaf
-    performance) profile_icon=; profile_name=Perf ;;  # fa-bolt
-    balanced)    profile_icon=; profile_name=Bal ;;   # fa-tachometer
+    power-saver) profile_part="%{F${accent}}%{F-} %{F${dim}}Eco%{F-}" ;;   # fa-leaf
+    performance) profile_part="%{F${accent}}%{F-} %{F${dim}}Perf%{F-}" ;;  # fa-bolt
 esac
 
+# Charge part: the plug replaces the battery glyph while the battery charges.
+if [[ $status == Charging ]]; then
+    charge_icon=                                                          # fa-plug
+    charge_color=$accent
+else
+    charge_icon=$battery_icon
+    charge_color=$battery_color
+fi
+
 line=""
-if [[ -n $profile_icon ]]; then
-    line+="%{A1:~/.local/bin/power-profile --toggle:}"
-    line+="%{F${accent}}${profile_icon}%{F-} %{F${dim}}${profile_name}%{F-}%{A} "
-fi
-line+="%{A1:~/.local/bin/battery-menu:}"
-line+="%{F${battery_color}}${battery_icon}%{F-}"
-if [[ $status == Charging || $status == Full ]]; then
-    line+="%{F${accent}} %{F-}"
-fi
-line+=" ${capacity}%%{F-}%{A}"
+[[ -n $profile_part ]] &&
+    line+="%{A1:~/.local/bin/power-profile --toggle:}${profile_part}%{A} "
+line+="%{A1:~/.local/bin/power-profile --toggle:}%{F${charge_color}}${charge_icon}%{F-}%{A}"
+line+=" %{A1:~/.local/bin/battery-menu:}%{F${battery_color}}${capacity}%%{F-}%{A}"
 printf '%s\n' "$line"

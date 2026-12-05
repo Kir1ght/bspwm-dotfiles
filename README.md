@@ -139,17 +139,18 @@ palette tier, so the focused workspace and the player stand out.
 
 Battery and power profile share one label but are separate buttons:
 
-- **on the left, the profile icon and name** — Eco (leaf), Bal (tachometer)
-  or Perf (bolt). The profile is always visible, including while charging.
-  Clicking it cycles balanced → performance → power-saver; the switch is
+- **the profile and charge on the left** — two parts of one label. The
+  profile appears only for Eco (leaf) and Perf (bolt); balanced has none. The
+  charge shows the plug while charging (instead of the capacity ramp) or the
+  usual ramp when running on battery. Clicking the profile or the
+  plug/battery cycles balanced → performance → power-saver; the switch is
   done by `bin/power-profile` over D-Bus (`busctl`), under a lock so rapid
-  clicks cannot collapse into a single transition.
-- **on the right, the charge level** — the capacity ramp, with a plug added
-  while charging and the percentage kept in place. Clicking the battery or
-  percentage opens a compact Rofi popup with the laptop charge and the
-  battery levels of the wireless mouse (read straight from its 2.4 GHz
-  dongle) and the Bluetooth headset (BlueZ). On battery the percentage turns
-  red at 10%.
+  clicks cannot collapse into a single transition. Eco and Perf stay visible
+  while charging, so a click is noticeable without unplugging.
+- **the percentage on the right** — the charge level. Clicking it opens a
+  compact Rofi popup with the laptop charge and the battery levels of the
+  wireless mouse (read straight from its 2.4 GHz dongle) and the Bluetooth
+  headset (BlueZ). On battery the percentage turns red at 10%.
 
 Both buttons come from one Polybar module: `bin/polybar-battery` emits
 action tags, so the profile and the charge run different commands.

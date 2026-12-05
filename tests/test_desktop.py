@@ -754,20 +754,35 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(state.exists())
 
-    def test_battery_shows_profile_and_plug_while_charging(self):
+    def battery_label(self, capacity, status, profile):
         supply = self.home / "power_supply/BAT0"
-        supply.mkdir(parents=True)
-        (supply / "capacity").write_text("100\n")
-        (supply / "status").write_text("Charging\n")
-        self.stub("busctl", 'echo \'s "performance"\'\n')
+        supply.mkdir(parents=True, exist_ok=True)
+        (supply / "capacity").write_text(f"{capacity}\n")
+        (supply / "status").write_text(f"{status}\n")
+        self.stub("busctl", f'echo \'s "{profile}"\'\n')
         env = dict(self.env, POWER_SUPPLY_ROOT=str(self.home / "power_supply"))
         result = subprocess.run([str(ROOT / "bin" / "polybar-battery")], env=env,
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Perf", result.stdout)
-        self.assertIn("\uf240", result.stdout)
-        self.assertIn("\uf1e6", result.stdout)
-        self.assertIn(" 100%", result.stdout)
+        return result.stdout
+
+    def test_battery_shows_the_charging_plug_in_balanced_mode(self):
+        out = self.battery_label(50, "Charging", "balanced")
+        self.assertIn("\uf1e6", out)
+        self.assertNotIn("\uf242", out)
+        self.assertNotIn("Bal", out)
+        self.assertIn("50%", out)
+
+    def test_battery_shows_the_profile_icon_while_charging(self):
+        for profile, glyph, name in (("performance", "\uf0e7", "Perf"),
+                                     ("power-saver", "\uf06c", "Eco")):
+            with self.subTest(profile=profile):
+                out = self.battery_label(50, "Charging", profile)
+                self.assertIn(glyph, out)
+                self.assertIn(name, out)
+                self.assertIn("\uf1e6", out)
+                self.assertNotIn("\uf242", out)
+                self.assertIn("50%", out)
 
     def test_hdmi_mirrors_at_a_shared_mode(self):
         self.stub("bspc", "exit 0\n")
