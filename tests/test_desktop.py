@@ -598,6 +598,177 @@ printf '%s\\n' "$@" >"$HOME/lock-args"
         self.assertIn("\uf241", result.stdout)
         self.assertNotIn("\\u", result.stdout)
 
+    def test_wifi_menu_lists_one_row_per_ssid_connected_first(self):
+        self.stub("nmcli", r"""case "$*" in
+"radio wifi") echo enabled ;;
+"-t -f DEVICE,TYPE,STATE device status") echo "wlan0:wifi:connected" ;;
+"-t -f IN-USE,SSID,SIGNAL,SECURITY,FREQ,RATE device wifi list") cat <<'EOF'
+ :Cafe\:Bar:100:WPA2:2412 MHz:54 Mbit/s
+*:Home:90:WPA2:5180 MHz:866 Mbit/s
+ :Home:40:WPA2:2412 MHz:54 Mbit/s
+ ::80:WPA2:2412 MHz:54 Mbit/s
+ :Open:70::2412 MHz:54 Mbit/s
+EOF
+;;
+*) exit 1 ;;
+esac
+""")
+        result = self.run_script("wifimenu", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rows = [line for line in result.stdout.splitlines() if "%" in line]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0], "✓ \uf023 Home   90%")
+        self.assertEqual(rows[1], "  \uf023 Cafe:Bar   100%")
+        self.assertEqual(rows[2], "  Open   70%")
+        self.assertNotIn("WPA2", result.stdout)
+        self.assertIn("Saved networks", result.stdout)
+        self.assertIn("Rescan", result.stdout)
+
+    def test_wifi_menu_feeds_rofi_through_stdin(self):
+        self.stub("nmcli", r"""case "$*" in
+"radio wifi") echo enabled ;;
+"-t -f DEVICE,TYPE,STATE device status") echo "wlan0:wifi:connected" ;;
+"-t -f IN-USE,SSID,SIGNAL,SECURITY,FREQ,RATE device wifi list") cat <<'EOF'
+*:Home:90:WPA2:5180 MHz:866 Mbit/s
+ :Cafe\:Bar:100:WPA2:2412 MHz:54 Mbit/s
+EOF
+;;
+*) exit 1 ;;
+esac
+""")
+        self.stub("rofi", r"""printf '%s\n' "$@" >"$HOME/rofi-args"
+cat >"$HOME/rofi-stdin"
+""")
+        result = self.run_script("wifimenu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = (self.home / "rofi-stdin").read_text()
+        self.assertIn("Home", entries)
+        self.assertIn("Cafe:Bar", entries)
+        args = (self.home / "rofi-args").read_text()
+        self.assertIn("-dmenu", args)
+        self.assertNotIn("Cafe:Bar", args)
+        self.assertNotIn("90%", args)
+
+    def test_bluetooth_menu_marks_connected_and_paired_devices(self):
+        self.stub("bluetoothctl", """case "$*" in
+"devices Connected") echo "Device AA:BB:CC:DD:EE:01 FIIO" ;;
+"devices Paired") echo "Device AA:BB:CC:DD:EE:01 FIIO" ;;
+"devices") cat <<'EOF'
+Device AA:BB:CC:DD:EE:01 FIIO
+Device AA:BB:CC:DD:EE:02 Phone
+EOF
+;;
+"info AA:BB:CC:DD:EE:01") cat <<'EOF'
+Alias: FIIO
+Connected: yes
+Paired: yes
+Battery Percentage: 0x1e (30)
+EOF
+;;
+"info AA:BB:CC:DD:EE:02") cat <<'EOF'
+Alias: Phone
+Connected: no
+Paired: yes
+EOF
+;;
+*) exit 1 ;;
+esac
+""")
+        result = self.run_script("bluetooth-menu", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(),
+                         ["FIIO  (connected, 30%)", "Phone  (paired)"])
+
+    def test_bluetooth_pairing_confirms_the_code_in_the_menu(self):
+        self.stub("bluetoothctl", r"""case "$1" in
+--agent)
+    [ -t 0 ] || exit 1
+    IFS= read -r command
+    printf 'Request confirmation\nConfirm passkey 123456 (yes/no): '
+    IFS= read -r answer
+    printf '%s\n' "$answer" >"$HOME/bt-answer"
+    printf '\nPairing successful\n'
+    : >"$HOME/bt-state"
+    ;;
+info)
+    printf 'Name: Phone\nAlias: Phone\n'
+    if [ -e "$HOME/bt-state" ]; then
+        printf 'Paired: yes\nConnected: yes\n'
+    else
+        printf 'Paired: no\nConnected: no\n'
+    fi
+    ;;
+devices)
+    echo "Device AA:BB:CC:DD:EE:FF Phone"
+    ;;
+show)
+    printf 'Controller A8:E2:91:14:CA:41\nName: krgt\nAlias: krgt\n'
+    printf 'Powered: yes\nDiscoverable: no\nPairable: no\n'
+    ;;
+trust|connect) exit 0 ;;
+*) exit 1 ;;
+esac
+""")
+        self.stub("rofi", r"""prompt=""
+previous=""
+for arg; do
+    [ "$previous" = "-p" ] && prompt=$arg
+    previous=$arg
+done
+case "$prompt" in
+Bluetooth)
+    [ -e "$HOME/bt-state" ] || echo "Phone  (available)"
+    ;;
+Phone)
+    if [ -e "$HOME/bt-state" ]; then echo "Back"; else echo "Pair and connect"; fi
+    ;;
+Код*)
+    printf '%s\n' "$prompt" >"$HOME/code-prompt"
+    echo Yes
+    ;;
+esac
+""")
+        self.stub("notify-send", "exit 0\n")
+        result = self.run_script("bluetooth-menu")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "bt-answer").read_text().strip(), "yes")
+        self.assertIn("123456", (self.home / "code-prompt").read_text())
+        self.assertNotIn("Invalid", result.stderr)
+
+    def test_night_mode_state_follows_the_gamma_ramp(self):
+        self.stub("redshift", 'printf "%s\\n" "$*" >"$HOME/redshift-args"\n')
+        self.stub("notify-send", "exit 0\n")
+        state = self.home / "night-mode.state"
+
+        result = self.run_script("night-mode", "on", "--temp", "4200")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(state.exists())
+        self.assertEqual((self.home / "redshift-args").read_text().strip(), "-O 4200")
+
+        result = self.run_script("night-mode", "toggle")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(state.exists())
+        self.assertEqual((self.home / "redshift-args").read_text().strip(), "-x")
+
+        result = self.run_script("night-mode", "toggle")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(state.exists())
+
+    def test_battery_shows_profile_and_plug_while_charging(self):
+        supply = self.home / "power_supply/BAT0"
+        supply.mkdir(parents=True)
+        (supply / "capacity").write_text("100\n")
+        (supply / "status").write_text("Charging\n")
+        self.stub("busctl", 'echo \'s "performance"\'\n')
+        env = dict(self.env, POWER_SUPPLY_ROOT=str(self.home / "power_supply"))
+        result = subprocess.run([str(ROOT / "bin" / "polybar-battery")], env=env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Perf", result.stdout)
+        self.assertIn("\uf240", result.stdout)
+        self.assertIn("\uf1e6", result.stdout)
+        self.assertIn(" 100%", result.stdout)
+
     def test_hdmi_mirrors_at_a_shared_mode(self):
         self.stub("bspc", "exit 0\n")
         self.stub("xrandr", """case "$1" in

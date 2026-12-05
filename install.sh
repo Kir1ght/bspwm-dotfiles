@@ -195,7 +195,7 @@ MULTILIB_PKGS=(
 
 AUR_CORE=(
     greenclip light throne-bin ttf-symbola ttf-ms-fonts
-    v2raya-bin upscayl-bin
+    v2raya-bin upscayl-bin xkb-switch
 )
 
 AUR_APPS=(

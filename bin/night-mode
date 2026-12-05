@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Warm, low-blue night mode for the X11 session.
+#
+# `redshift -O` applies a colour temperature once (no daemon, no location
+# lookup) and `redshift -x` removes it again. The state file lives in the
+# runtime directory, so a logout clears it together with the gamma ramp.
+#
+# The Polybar backlight module calls `night-mode --toggle` when its icon is
+# clicked; the icon switches between a sun and a moon, and brightness-watch
+# repaints it from the state file.
+
+set -uo pipefail
+
+STATE="${XDG_RUNTIME_DIR:-/tmp}/night-mode.state"
+DEFAULT_TEMP=${NIGHT_TEMP:-3800}
+TEMP=$DEFAULT_TEMP
+action=status
+
+while (($#)); do
+    case "$1" in
+        --temp)
+            TEMP=${2:-$DEFAULT_TEMP}
+            shift 2 || shift
+            ;;
+        --temp=*)
+            TEMP=${1#--temp=}
+            shift
+            ;;
+        -h|--help)
+            cat <<'EOF'
+usage: night-mode [--temp K] {on|off|toggle|status}
+EOF
+            exit 0
+            ;;
+        *)
+            action=${1#--}
+            shift
+            ;;
+    esac
+done
+
+[[ $TEMP =~ ^[0-9]+$ ]] || TEMP=$DEFAULT_TEMP
+
+notify() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    timeout -k 1 2 notify-send -a "Night mode" "$@" >/dev/null 2>&1 || true
+}
+
+turn_on() {
+    if ! command -v redshift >/dev/null 2>&1; then
+        notify "redshift is not installed"
+        return 1
+    fi
+    if ! redshift -O "$TEMP" >/dev/null 2>&1; then
+        notify "Could not set the colour temperature"
+        return 1
+    fi
+    : >"$STATE"
+}
+
+turn_off() {
+    command -v redshift >/dev/null 2>&1 && redshift -x >/dev/null 2>&1
+    rm -f "$STATE"
+}
+
+case "$action" in
+    on) turn_on ;;
+    off) turn_off ;;
+    toggle)
+        if [[ -e $STATE ]]; then
+            turn_off
+        else
+            turn_on
+        fi
+        ;;
+    status)
+        if [[ -e $STATE ]]; then echo on; else echo off; fi
+        ;;
+    *)
+        echo "usage: night-mode [--temp K] {on|off|toggle|status}" >&2
+        exit 2
+        ;;
+esac

@@ -1,108 +1,485 @@
 #!/usr/bin/env bash
+# Rofi Wi-Fi menu.
+#
+# The main list is built from a fresh `nmcli` scan: connected and known
+# networks first by signal, then the management actions. Selecting a network
+# opens its own menu (connect, details, password, forget), so the same popup
+# covers both everyday connecting and the settings that used to need a
+# terminal. Everything is rebuilt from live NetworkManager state and the menu
+# loops until Exit, instead of closing after one action.
+#
+# One instance only: a second click would stack rofi windows over the same
+# nmcli state.
 
-# One instance: a second click would stack rofi windows over the same nmcli
-# state. Recursive Back/Rescan use exec so they keep exactly one process.
+set -uo pipefail
+
 exec 9>"${XDG_RUNTIME_DIR:-/tmp}/wifimenu.lock"
 flock -n 9 || exit 0
 
-DIVIDER="---------"
-RESCAN_BUTTON="Rescan"
+DIVIDER="──────────"
 BACK="Back"
+EXIT="Exit"
 
+notify() {
+    command -v notify-send >/dev/null 2>&1 || return 0
+    timeout -k 1 2 notify-send -a "Wi-Fi" -i network-wireless "$@" \
+        >/dev/null 2>&1 || true
+}
 
-# Load NetworkManager
-network_status=$(ps aux | grep NetworkManager | grep root)
+# Keep parsing locale-independent; the SSID itself is shown verbatim.
+nm() { LC_ALL=C timeout -k 1 8 nmcli "$@"; }
 
-# If the service is not running
-if [ "$network_status" = "" ]; then
-	rofi -theme network.rasi -dmenu -password -p "Root Password: " | sudo -S NetworkManager
+menu() {
+    local prompt=$1
+    shift
+    # rofi's dmenu mode reads the entries from stdin. Callers pass either the
+    # entries as arguments or a ready-made list on stdin (confirmation menus).
+    if (( $# )); then
+        printf '%s\n' "$@" |
+            rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$prompt"
+    else
+        rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$prompt"
+    fi
+}
+
+wifi_iface() {
+    if [[ -n ${WLAN_IFACE:-} ]]; then
+        printf '%s' "$WLAN_IFACE"
+        return
+    fi
+    nm -t -f DEVICE,TYPE,STATE device status 2>/dev/null |
+        awk -F: '$2 == "wifi" && $3 != "unmanaged" {print $1; exit}'
+}
+
+wifi_enabled() {
+    [[ $(nm radio wifi 2>/dev/null) == enabled ]]
+}
+
+# Split nmcli's terse output on unescaped colons. nmcli escapes a colon in a
+# value as "\:", which a plain `cut -d:` gets wrong for SSIDs.
+split_terse() {
+    python3 -c '
+import sys
+
+def split(line):
+    out, cur, esc = [], [], False
+    for ch in line.rstrip("\n"):
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+rows = {}
+for raw in sys.stdin:
+    fields = split(raw)
+    if len(fields) < 6:
+        continue
+    in_use = fields[0].strip()
+    ssid = fields[1]
+    if not ssid:
+        continue
+    try:
+        signal = int(fields[2])
+    except ValueError:
+        signal = 0
+    previous = rows.get(ssid)
+    if previous is None or (in_use == "*" and previous[0] != "*") or (
+        in_use != "*" and previous[0] != "*" and signal > previous[2]
+    ):
+        rows[ssid] = (in_use, ssid, signal, fields[3], fields[4], fields[5])
+
+for in_use, ssid, signal, security, freq, rate in sorted(
+    rows.values(), key=lambda row: (row[0] != "*", -row[2], row[1])
+):
+    values = [in_use or "-", ssid, str(signal),
+              security or "-", freq or "-", rate or "-"]
+    print("\t".join(value.replace("\t", " ") for value in values))
+'
+}
+
+# Plain tab-separated fields for the other nmcli listings. Empty fields become
+# "-", otherwise bash's `read` with IFS=$'\\t' collapses them and every later
+# column shifts left.
+split_fields() {
+    python3 -c '
+import sys
+
+def split(line):
+    out, cur, esc = [], [], False
+    for ch in line.rstrip("\n"):
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+for raw in sys.stdin:
+    print("\t".join((field or "-").replace("\t", " ") for field in split(raw)))
+'
+}
+
+# Fill NET_* arrays: one row per SSID, connected first, then by signal.
+load_networks() {
+    NET_SSID=()
+    NET_LABEL=()
+    NET_SIGNAL=()
+    NET_SECURITY=()
+    NET_FREQ=()
+    NET_RATE=()
+    NET_ACTIVE=()
+
+    local inuse ssid signal security freq rate mark lock
+    while IFS=$'\t' read -r inuse ssid signal security freq rate; do
+        [[ -n $ssid ]] || continue
+        [[ $security == "-" || $security == "--" ]] && security=""
+        mark="  "
+        [[ $inuse == "*" ]] && mark="✓ "
+        lock=""
+        [[ -n $security ]] && lock=" "
+        NET_SSID+=("$ssid")
+        NET_LABEL+=("$mark$lock$ssid   ${signal}%")
+        NET_SIGNAL+=("$signal")
+        NET_SECURITY+=("$security")
+        NET_FREQ+=("$freq")
+        NET_RATE+=("$rate")
+        [[ $inuse == "*" ]] && NET_ACTIVE+=("1") || NET_ACTIVE+=("")
+    done < <(nm -t -f IN-USE,SSID,SIGNAL,SECURITY,FREQ,RATE \
+        device wifi list 2>/dev/null | split_terse)
+}
+
+active_ssid() {
+    local i
+    for i in "${!NET_SSID[@]}"; do
+        [[ -n ${NET_ACTIVE[$i]:-} ]] && { printf '%s' "${NET_SSID[$i]}"; return; }
+    done
+}
+
+net_index() {
+    local wanted=$1 i
+    for i in "${!NET_SSID[@]}"; do
+        [[ ${NET_SSID[$i]} == "$wanted" ]] && { printf '%s' "$i"; return 0; }
+    done
+    return 1
+}
+
+# uuid<TAB>name for every saved Wi-Fi connection.
+saved_connections() {
+    nm -t -f UUID,NAME,TYPE connection show 2>/dev/null | split_fields |
+        awk -F'\t' '$3 == "802-11-wireless" {print $1 "\t" $2}'
+}
+
+conn_uuid() {
+    local ssid=$1 uuid name profile
+    while IFS=$'\t' read -r uuid name; do
+        [[ -n $uuid ]] || continue
+        profile=$(nm -t -g 802-11-wireless.ssid connection show "$uuid" 2>/dev/null)
+        if [[ $profile == "$ssid" || $name == "$ssid" ]]; then
+            printf '%s' "$uuid"
+            return 0
+        fi
+    done < <(saved_connections)
+    return 1
+}
+
+connect_saved() {
+    local uuid=$1 name=$2
+    if nm connection up uuid "$uuid" >/dev/null 2>&1; then
+        notify "Connected to $name"
+    else
+        notify "Could not connect to $name"
+    fi
+}
+
+connect_new() {
+    local ssid=$1 security=$2 password=""
+    if [[ -n $security ]]; then
+        password=$(rofi -theme network.rasi -dmenu -password -p "Password: ")
+        [[ -n $password ]] || return 1
+        if nm device wifi connect "$ssid" password "$password" >/dev/null 2>&1; then
+            notify "Connected to $ssid"
+            return 0
+        fi
+    elif nm device wifi connect "$ssid" >/dev/null 2>&1; then
+        notify "Connected to $ssid"
+        return 0
+    fi
+    notify "Could not connect to $ssid"
+    return 1
+}
+
+connect_network() {
+    local ssid=$1 index uuid
+    if index=$(net_index "$ssid"); then
+        if [[ -n ${NET_ACTIVE[$index]:-} ]]; then
+            notify "Already connected to $ssid"
+            return 0
+        fi
+    fi
+    if uuid=$(conn_uuid "$ssid"); then
+        connect_saved "$uuid" "$ssid"
+        return
+    fi
+    if index=$(net_index "$ssid"); then
+        connect_new "$ssid" "${NET_SECURITY[$index]}"
+    else
+        connect_new "$ssid" "WPA"
+    fi
+}
+
+disconnect_wifi() {
+    local dev
+    dev=$(wifi_iface)
+    [[ -n $dev ]] || return 1
+    if nm device disconnect "$dev" >/dev/null 2>&1; then
+        notify "Wi-Fi disconnected"
+    else
+        notify "Could not disconnect"
+    fi
+}
+
+forget_network() {
+    local ssid=$1 uuid answer
+    uuid=$(conn_uuid "$ssid") || return 0
+    answer=$(printf 'No\nYes, forget %s\n' "$ssid" |
+        menu "Forget $ssid?")
+    [[ $answer == Yes* ]] || return 0
+    if nm connection delete uuid "$uuid" >/dev/null 2>&1; then
+        notify "Forgotten: $ssid"
+    else
+        notify "Could not forget $ssid"
+    fi
+}
+
+change_password() {
+    local ssid=$1 uuid password
+    uuid=$(conn_uuid "$ssid") || { notify "$ssid is not saved"; return; }
+    password=$(rofi -theme network.rasi -dmenu -password -p "New password for $ssid: ")
+    [[ -n $password ]] || return 0
+    if nm connection modify uuid "$uuid" wifi-sec.psk "$password" >/dev/null 2>&1; then
+        notify "Password changed for $ssid"
+    else
+        notify "Could not change the password"
+    fi
+}
+
+share_password() {
+    alacritty -e sh -c \
+        'nmcli dev wifi show-password; read -n 1 -s -r -p "Press any key to exit"'
+}
+
+show_details() {
+    local ssid=$1 dev uuid name state ip gateway dns
+    local -a rows=("SSID: $ssid")
+    local i
+
+    if i=$(net_index "$ssid"); then
+        rows+=("Signal: ${NET_SIGNAL[$i]}%")
+        rows+=("Security: ${NET_SECURITY[$i]:-open}")
+        [[ -n ${NET_FREQ[$i]} ]] && rows+=("Frequency: ${NET_FREQ[$i]}")
+        [[ -n ${NET_RATE[$i]} ]] && rows+=("Rate: ${NET_RATE[$i]}")
+        [[ -n ${NET_ACTIVE[$i]} ]] && rows+=("State: connected")
+    fi
+
+    dev=$(wifi_iface)
+    [[ -n $dev ]] && rows+=("Interface: $dev")
+
+    if [[ -n $dev ]]; then
+        state=$(nm -t -g GENERAL.STATE device show "$dev" 2>/dev/null | head -n1)
+        name=$(nm -t -g GENERAL.CONNECTION device show "$dev" 2>/dev/null | head -n1)
+        if [[ $state == *"(connected)"* ]]; then
+            ip=$(nm -t -g IP4.ADDRESS device show "$dev" 2>/dev/null |
+                paste -sd ', ' -)
+            gateway=$(nm -t -g IP4.GATEWAY device show "$dev" 2>/dev/null | head -n1)
+            dns=$(nm -t -g IP4.DNS device show "$dev" 2>/dev/null | paste -sd ', ' -)
+            [[ -n $name ]] && rows+=("Connection: $name")
+            [[ -n $ip ]] && rows+=("IP: $ip")
+            [[ -n $gateway ]] && rows+=("Gateway: $gateway")
+            [[ -n $dns ]] && rows+=("DNS: $dns")
+        fi
+    fi
+
+    uuid=$(conn_uuid "$ssid") && rows+=("Saved: yes") || rows+=("Saved: no")
+
+    printf '%s\n' "${rows[@]}" "$BACK" |
+        rofi -theme network.rasi -dmenu -i -no-custom -p "Details: $ssid" >/dev/null
+}
+
+network_menu() {
+    local ssid=$1 index uuid choice
+    local -a opts
+    while :; do
+        index=""
+        net_index "$ssid" >/dev/null 2>&1 && index=$(net_index "$ssid")
+        uuid=$(conn_uuid "$ssid" 2>/dev/null || true)
+
+        opts=()
+        if [[ -n $index && -n ${NET_ACTIVE[$index]:-} ]]; then
+            opts+=("Disconnect")
+            [[ -n $uuid ]] && opts+=("Forget network")
+            [[ -n $uuid ]] && opts+=("Change password")
+            opts+=("Share password")
+            opts+=("Connection details")
+        else
+            opts+=("Connect")
+            opts+=("Connection details")
+            [[ -n $uuid ]] && opts+=("Change password")
+            [[ -n $uuid ]] && opts+=("Forget network")
+        fi
+        opts+=("$BACK")
+
+        choice=$(menu "$ssid" "${opts[@]}")
+        case "$choice" in
+            "" | "$BACK") return ;;
+            Connect) connect_network "$ssid" ;;
+            Disconnect) disconnect_wifi ;;
+            "Forget network") forget_network "$ssid"; return ;;
+            "Change password") change_password "$ssid" ;;
+            "Share password") share_password ;;
+            "Connection details") show_details "$ssid" ;;
+        esac
+    done
+}
+
+saved_menu() {
+    local choice uuid name profile i
+    local -a uuids names labels opts
+    while :; do
+        uuids=()
+        names=()
+        labels=()
+        while IFS=$'\t' read -r uuid name; do
+            [[ -n $uuid ]] || continue
+            profile=$(nm -t -g 802-11-wireless.ssid connection show "$uuid" 2>/dev/null)
+            uuids+=("$uuid")
+            names+=("${profile:-$name}")
+            labels+=("$name")
+        done < <(saved_connections)
+
+        opts=("${labels[@]}")
+        [ ${#opts[@]} -gt 0 ] && opts+=("$DIVIDER")
+        opts+=("$BACK")
+        choice=$(menu "Saved networks" "${opts[@]}")
+        case "$choice" in
+            "" | "$BACK") return ;;
+            "$DIVIDER" | "──────────") continue ;;
+        esac
+        for i in "${!labels[@]}"; do
+            if [[ ${labels[$i]} == "$choice" ]]; then
+                network_menu "${names[$i]}"
+                break
+            fi
+        done
+    done
+}
+
+connect_hidden() {
+    local ssid password
+    ssid=$(rofi -theme network.rasi -dmenu -p "Hidden network name: ")
+    [[ -n $ssid ]] || return 0
+    password=$(rofi -theme network.rasi -dmenu -password -p "Password (empty if open): ")
+    if [[ -n $password ]]; then
+        if nm device wifi connect "$ssid" password "$password" hidden yes \
+            >/dev/null 2>&1; then
+            notify "Connected to $ssid"
+        else
+            notify "Could not connect to $ssid"
+        fi
+    elif nm device wifi connect "$ssid" hidden yes >/dev/null 2>&1; then
+        notify "Connected to $ssid"
+    else
+        notify "Could not connect to $ssid"
+    fi
+}
+
+build_options() {
+    OPTIONS=()
+    load_networks
+    if wifi_enabled; then
+        [ ${#NET_LABEL[@]} -gt 0 ] && OPTIONS+=("${NET_LABEL[@]}")
+        [ ${#NET_LABEL[@]} -gt 0 ] && OPTIONS+=("$DIVIDER")
+        active=$(active_ssid)
+        [[ -n $active ]] && OPTIONS+=("Connection details")
+    else
+        OPTIONS+=("Wi-Fi is off")
+        OPTIONS+=("$DIVIDER")
+    fi
+    OPTIONS+=("Saved networks")
+    OPTIONS+=("Hidden network…")
+    if wifi_enabled; then
+        OPTIONS+=("Rescan")
+        OPTIONS+=("Turn Wi-Fi off")
+    else
+        OPTIONS+=("Turn Wi-Fi on")
+    fi
+    OPTIONS+=("$EXIT")
+}
+
+main_menu() {
+    local choice i active
+    while :; do
+        active=""
+        build_options
+        choice=$(menu "${active:-Wi-Fi}" "${OPTIONS[@]}")
+        case "$choice" in
+            "" | "$EXIT") exit 0 ;;
+            "$DIVIDER" | "Wi-Fi is off") continue ;;
+            "Turn Wi-Fi off")
+                nm radio wifi off >/dev/null 2>&1
+                notify "Wi-Fi off"
+                ;;
+            "Turn Wi-Fi on")
+                nm radio wifi on >/dev/null 2>&1
+                sleep 1
+                ;;
+            Rescan)
+                notify "Scanning for Wi-Fi networks…"
+                nm device wifi rescan >/dev/null 2>&1 || true
+                sleep 2
+                ;;
+            "Saved networks") saved_menu ;;
+            "Hidden network…") connect_hidden ;;
+            "Connection details")
+                load_networks
+                active=$(active_ssid)
+                [[ -n $active ]] && show_details "$active"
+                ;;
+            *)
+                for i in "${!NET_LABEL[@]}"; do
+                    if [[ ${NET_LABEL[$i]} == "$choice" ]]; then
+                        network_menu "${NET_SSID[$i]}"
+                        break
+                    fi
+                done
+                ;;
+        esac
+    done
+}
+
+if [[ ${1:-} == --list ]]; then
+    active=""
+    build_options
+    printf '%s\n' "${OPTIONS[@]}"
+    exit 0
 fi
 
-# Starts a scan of available broadcasting SSIDs
-notify-send "Getting list of available Wi-Fi networks..."
-
-# Get active connection
-active_network=$(nmcli device status | awk '{print $4}' | sed "/--/d" | sed "/(externally/d" | sed "/CONNECTION/d")
-
-if [ "$active_network" = "" ]; then
-	active_network="Not Found"
+if [[ -z $(wifi_iface) ]]; then
+    notify "No Wi-Fi device found"
+    exit 1
 fi
 
-wifi_list=$(nmcli --fields "SECURITY,SSID" device wifi list | sed 1d | sed 's/  */ /g' | sed -E "s/WPA*.?\S/ /g" | sed "s/^--/ /g" | sed "s/  //g" | sed "/--/d")
-
-# Gives a list of known connections so we can parse it later
-connected=$(nmcli -fields WIFI g)
-if [[ "$connected" =~ "enabled" ]]; then
-	toggle="Disable Wi-Fi"
-elif [[ "$connected" =~ "disabled" ]]; then
-	toggle="Enable Wi-Fi"
-fi
-
-choose_options="$wifi_list\n$DIVIDER\n$toggle\n$RESCAN_BUTTON"
-
-# If wifi is disabled, then the options change
-if [ "$wifi_list" = "" ]; then
-	choose_options="$toggle"
-fi
-
-chosen_network=$(echo -e "$choose_options" | uniq -u | rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$active_network" )
-chosen_id=$(echo "${chosen_network:3}" | xargs)
-
-# Parses the list of preconfigured connections to see if it already contains the chosen SSID. This speeds up the connection process
-if [ "$chosen_network" = "" ]; then
-	exit
-elif [ "$chosen_network" = "Enable Wi-Fi" ]; then
-	nmcli radio wifi on
-elif [ "$chosen_network" = "Disable Wi-Fi" ]; then
-	nmcli radio wifi off
-elif [ "$chosen_network" = "Rescan" ]; then
-	notify-send "Device rescan started..."
-	nmcli radio wifi off && nmcli radio wifi on && sleep 3 && exec "$HOME/bin/wifimenu"
-else
-	# Message to show when connection is activated successfully
-	success_message="You are now connected to the Wi-Fi network \"$chosen_id\"."
-	# Get known connections
-	saved_connections=$(nmcli -g NAME connection)
-	if [[ $(echo "$saved_connections" | grep -w "$chosen_id") = "$chosen_id" ]]; then
-		# Display information about the currently selected device
-		modified_id=$(echo "$chosen_id" | tr -d '[:space:]' | awk '{print tolower($0)}')
-		connection_info=$(nmcli --fields "SSID,BSSID,MODE,FREQ,RATE,SECURITY" device wifi list | sed "s/$chosen_id/$modified_id/" | awk -v chosen_id="$modified_id" '$1 == chosen_id {print "BS:", $2, "\nMODE:", $3, "\nFREQ:", $4, $5, "\nRATE:", $6, $7, "\nSECURITY:", $8}')
-
-		# Processing logic in connection information
-		wifi_details_options="$connection_info\n$DIVIDER\nChange password\nForget access point\nShare connection\n$BACK"
-		chosen="$(echo -e "$wifi_details_options" | uniq -u | rofi -theme network.rasi -dmenu -i -selected-row 0 -p "$chosen_id")"
-		echo $chosen
-
-		case "$chosen" in
-	        "" | "$DIVIDER")
-	            echo "No option chosen."
-	            ;;
-			"Change password")
-				new_password=$(rofi -theme network.rasi -dmenu -password -p "Password: ")
-				nmcli con modify "$chosen_id" wifi-sec.psk "$new_password"
-				notify-send "The password for point '$chosen_id' has been changed."
-				;;
-			"Forget access point")
-				nmcli connection delete $chosen_id
-				notify-send "The '$chosen_id' access point was forgotten."
-				;;
-			"Back")
-				exec "$HOME/bin/wifimenu"
-				;;
-			"Share connection")
-				alacritty -e sh -c 'nmcli dev wifi show-password; read -n 1 -s -r -p "Press any key to exit"'
-				;;
-	        *)
-	        echo $chosen | xclip -selection clipboard
-	        ;;
-	    esac
-
-		nmcli connection up id "$chosen_id" | grep "successfully" && notify-send "Connection Established" "$success_message"
-		
-	else
-		if [[ "$chosen_network" =~ "" ]]; then
-			wifi_password=$(rofi -theme network.rasi -dmenu -password -p "Password: " )
-		fi
-		nmcli device wifi connect "$chosen_id" password "$wifi_password" | grep "successfully" && notify-send "Connection Established" "$success_message"
-	fi
-fi
+main_menu

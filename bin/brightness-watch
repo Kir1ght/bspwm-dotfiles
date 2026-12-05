@@ -1,11 +1,57 @@
 #!/usr/bin/env python3
-"""Stream backlight changes; stop udev monitoring when the bar goes away."""
+"""Stream the backlight and night-mode state; stop when the bar goes away.
+
+The label is produced here rather than in the Polybar config because the sun
+and moon parts carry their own click action and colour. The night-mode icon is
+clickable on its own: Polybar actions inside the label take precedence over
+the module's click-left, so clicking the percentage still changes brightness
+while clicking the icon toggles the warm filter.
+"""
 import os
 import select
 import signal
 import subprocess
 import sys
 from pathlib import Path
+
+RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+STATE = RUNTIME / "night-mode.state"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")))
+COLORS = CONFIG / "polybar" / "colors.ini"
+TOGGLE = os.path.expanduser("~/.local/bin/night-mode")
+
+SUN = "\uf185"   # nf-fa-sun_o
+MOON = "\uf186"  # nf-fa-moon_o
+
+
+def read_color(key, default):
+    try:
+        lines = COLORS.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return default
+    prefix = key + " = "
+    for line in lines:
+        if line.startswith(prefix):
+            return line[len(prefix):].strip()
+    return default
+
+
+ACCENT = read_color("accent", "#928fa3")
+DIM = read_color("fg-dim", "#928fa3")
+
+
+def label(percent):
+    night = STATE.exists()
+    icon = MOON if night else SUN
+    color = ACCENT if night else DIM
+    return (f"%{{A1:{TOGGLE} --toggle:}}%{{F{color}}}{icon}%{{F-}}%{{A}}"
+            f" {percent}%")
+
+
+def brightness(backlight):
+    value = int((backlight / "brightness").read_text())
+    maximum = int((backlight / "max_brightness").read_text())
+    return (value * 100 + maximum // 2) // maximum
 
 
 def run() -> int:
@@ -31,18 +77,22 @@ def run() -> int:
         poll.register(events, select.POLLIN | select.POLLHUP)
         while True:
             try:
-                value = int((backlight / "brightness").read_text())
-                maximum = int((backlight / "max_brightness").read_text())
-                percent = (value * 100 + maximum // 2) // maximum
+                percent = brightness(backlight)
             except (OSError, ValueError, ZeroDivisionError):
                 print(flush=True)
                 return 0
-            if percent != last:
-                print(f"{percent}%", flush=True)
-                last = percent
-            ready = dict(poll.poll())
-            if output in ready or not os.read(events, 4096):
+            line = label(percent)
+            if line != last:
+                print(line, flush=True)
+                last = line
+            # A short timeout lets the moon icon follow a night-mode toggle:
+            # gamma changes produce no backlight udev event.
+            ready = dict(poll.poll(250))
+            if output in ready:
                 return 0
+            if events in ready:
+                if not os.read(events, 4096):
+                    return 0
     finally:
         monitor.terminate()
         try:

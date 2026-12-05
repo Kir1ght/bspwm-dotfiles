@@ -95,14 +95,33 @@ keybinding cheat sheet. All Rofi menus share `config/rofi/shared.rasi` and
 follow the wallpaper palette. The local picker and `anime-wall --rofi` use
 the same four-column grid, with no unused rows when a page has few results.
 
+### 📶 Wi-Fi
+
+Click the Wi-Fi icon on the bar to open `wifimenu`. The list comes from a
+fresh scan: the connected network first with a check mark, the rest by
+signal, a lock for secured networks, empty hidden SSIDs left out, and several
+access points with the same SSID collapsed into one row.
+
+Selecting a network opens its own menu: connect or disconnect, details
+(signal, security, frequency, rate, IP, gateway, DNS), change the password,
+forget it, or show the access point password. The main menu also lists saved
+networks (even out of range), connects to a hidden network, rescans, and
+switches Wi-Fi off or on. The password is asked once; after that the saved
+NetworkManager profile is reused.
+
 ### 🔵 Bluetooth
 
 `Super + Ctrl + B` opens `bluetooth-menu`. Devices are listed by their BlueZ
 alias, never by a bare MAC address, with state, the active codec and battery
 charge. Per device you can connect or disconnect, pair, trust, pick the A2DP
 codec (SBC, SBC-XQ, AAC, LDAC, aptX, aptX HD — whatever PipeWire offers for
-the connected device), make it the default audio output, or forget it. The
-main menu also rescans for devices and switches the adapter on or off.
+the connected device), make it the default audio output, or forget it. When
+pairing, the code shown by the phone appears in rofi: check it and choose Yes
+or No; a PIN or passkey for older devices is entered in the menu as well. The
+main menu also rescans, switches the adapter on or off, opens its settings
+(name, discoverable, pairable, rename), disconnects every device, and shows
+device details: MAC, paired/trusted/connected state, charge, RSSI and transmit
+power.
 
 LDAC is capped at 330 kbps (`mq`) in
 `config/wireplumber/wireplumber.conf.d/51-bluetooth.conf`: the MediaTek
@@ -118,21 +137,27 @@ volume, network, keyboard layout and clock. `polybar-gpu` does not query
 seconds. The system cluster (CPU, memory, temperature, GPU) uses the dimmed
 palette tier, so the focused workspace and the player stand out.
 
-The battery doubles as the power-profile switch (power-profiles-daemon):
+Battery and power profile share one label but are separate buttons:
 
-- **click the icon** — cycle the profile balanced → performance →
-  power-saver. The icon shows the active one: the capacity ramp for
-  balanced, a leaf for `power-saver` (Eco), a bolt for `performance`
-  (Perf), and a plug while charging. `bin/power-profile` performs the
-  switch over D-Bus (`busctl`), rotating through the profiles under a
-  lock so rapid clicks cannot collapse into a single transition.
-- **click the percentage** — a compact Rofi popup with the laptop charge
-  and the battery levels of the wireless mouse (read straight from its
-  2.4 GHz dongle) and the Bluetooth headset (BlueZ). On battery the
-  percentage turns red at 10%.
+- **on the left, the profile icon and name** — Eco (leaf), Bal (tachometer)
+  or Perf (bolt). The profile is always visible, including while charging.
+  Clicking it cycles balanced → performance → power-saver; the switch is
+  done by `bin/power-profile` over D-Bus (`busctl`), under a lock so rapid
+  clicks cannot collapse into a single transition.
+- **on the right, the charge level** — the capacity ramp, with a plug added
+  while charging and the percentage kept in place. Clicking the battery or
+  percentage opens a compact Rofi popup with the laptop charge and the
+  battery levels of the wireless mouse (read straight from its 2.4 GHz
+  dongle) and the Bluetooth headset (BlueZ). On battery the percentage turns
+  red at 10%.
 
-Both click targets come from one Polybar module: `bin/polybar-battery`
-emits action tags, so the icon and the percentage run different commands.
+Both buttons come from one Polybar module: `bin/polybar-battery` emits
+action tags, so the profile and the charge run different commands.
+
+The brightness icon in the same bar is a sun, and a moon in night mode.
+Clicking it toggles the warm filter (`bin/night-mode`, `redshift -O 3800`),
+while clicking the percentage still changes brightness. The state lives in
+the runtime directory and is cleared when the session ends.
 
 ### 🎮 NVIDIA runtime PM
 
