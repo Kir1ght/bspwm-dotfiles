@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -773,16 +774,16 @@ esac
         self.assertNotIn("Bal", out)
         self.assertIn("50%", out)
 
-    def test_battery_shows_the_profile_icon_while_charging(self):
-        for profile, glyph, name in (("performance", "\uf0e7", "Perf"),
-                                     ("power-saver", "\uf06c", "Eco")):
-            with self.subTest(profile=profile):
-                out = self.battery_label(50, "Charging", profile)
-                self.assertIn(glyph, out)
-                self.assertIn(name, out)
-                self.assertIn("\uf1e6", out)
-                self.assertNotIn("\uf242", out)
-                self.assertIn("50%", out)
+    def test_battery_uses_one_icon_beside_the_percentage(self):
+        for status, capacity, balanced in (("Charging", 50, ""),
+                                           ("Discharging", 50, ""),
+                                           ("Full", 100, "")):
+            for profile, icon in (("balanced", balanced), ("performance", ""),
+                                  ("power-saver", "")):
+                with self.subTest(status=status, profile=profile):
+                    out = self.battery_label(capacity, status, profile)
+                    self.assertEqual(re.sub(r"%\{[^}]*\}", "", out).strip(),
+                                     f"{icon} {capacity}%")
 
     def test_hdmi_mirrors_at_a_shared_mode(self):
         self.stub("bspc", "exit 0\n")

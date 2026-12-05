@@ -139,14 +139,10 @@ palette tier, so the focused workspace and the player stand out.
 
 Battery and power profile share one label but are separate buttons:
 
-- **the profile and charge on the left** — two parts of one label. The
-  profile appears only for Eco (leaf) and Perf (bolt); balanced has none. The
-  charge shows the plug while charging (instead of the capacity ramp) or the
-  usual ramp when running on battery. Clicking the profile or the
-  plug/battery cycles balanced → performance → power-saver; the switch is
-  done by `bin/power-profile` over D-Bus (`busctl`), under a lock so rapid
-  clicks cannot collapse into a single transition. Eco and Perf stay visible
-  while charging, so a click is noticeable without unplugging.
+- **the icon beside the percentage** cycles balanced → performance →
+  power-saver when clicked. In balanced mode it shows a plug while charging
+  and the battery level otherwise. Performance replaces that icon with a
+  bolt; power-saver replaces it with a leaf, even while charging.
 - **the percentage on the right** — the charge level. Clicking it opens a
   compact Rofi popup with the laptop charge and the battery levels of the
   wireless mouse (read straight from its 2.4 GHz dongle) and the Bluetooth

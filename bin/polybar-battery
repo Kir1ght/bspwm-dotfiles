@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # Battery label with a power-profile indicator for Polybar.
 #
-# The battery position shows the plug while charging (instead of the level
-# glyph) and the usual capacity ramp otherwise. The power profile is a separate
-# icon/name in front of it: Eco (leaf) and Perf (bolt) are visible even while
-# charging; balanced adds nothing, so a charging laptop shows just the plug.
-# Clicking the profile or the plug cycles balanced -> performance -> power-saver;
+# The leaf and bolt replace the balanced profile's plug or capacity glyph.
+# Clicking the icon cycles balanced -> performance -> power-saver;
 # clicking the percentage opens the Rofi battery menu (bin/battery-menu).
 #
 # Actions are emitted as Polybar action tags, so the parts can react
@@ -22,11 +19,9 @@ BAT="${POWER_SUPPLY_ROOT:-/sys/class/power_supply}/${BATTERY:-BAT0}"
 read_color() { awk -F' = ' -v key="$1" '$1 == key {print $2; exit}' "$COLORS" 2>/dev/null; }
 accent=$(read_color accent)
 fg=$(read_color foreground)
-dim=$(read_color fg-dim)
 red=$(read_color red)
 accent=${accent:-#818ada}
 fg=${fg:-#ececee}
-dim=${dim:-#928fa3}
 red=${red:-#d87981}
 
 capacity=$(cat "$BAT/capacity" 2>/dev/null || true)
@@ -50,26 +45,14 @@ fi
 battery_color=$fg
 (( capacity <= 10 )) && [[ $status != Charging ]] && battery_color=$red
 
-# Profile part: balanced deliberately has none, so a charging laptop in the
-# default mode shows only the plug.
-profile_part=""
-case $profile in
-    power-saver) profile_part="%{F${accent}}%{F-} %{F${dim}}Eco%{F-}" ;;   # fa-leaf
-    performance) profile_part="%{F${accent}}%{F-} %{F${dim}}Perf%{F-}" ;;  # fa-bolt
+icon_color=$accent
+case "$profile:$status" in
+    power-saver:*) icon= ;;
+    performance:*) icon= ;;
+    *:Charging)    icon= ;;
+    *)             icon=$battery_icon; icon_color=$battery_color ;;
 esac
 
-# Charge part: the plug replaces the battery glyph while the battery charges.
-if [[ $status == Charging ]]; then
-    charge_icon=                                                          # fa-plug
-    charge_color=$accent
-else
-    charge_icon=$battery_icon
-    charge_color=$battery_color
-fi
-
-line=""
-[[ -n $profile_part ]] &&
-    line+="%{A1:~/.local/bin/power-profile --toggle:}${profile_part}%{A} "
-line+="%{A1:~/.local/bin/power-profile --toggle:}%{F${charge_color}}${charge_icon}%{F-}%{A}"
+line="%{A1:~/.local/bin/power-profile --toggle:}%{F${icon_color}}${icon}%{F-}%{A}"
 line+=" %{A1:~/.local/bin/battery-menu:}%{F${battery_color}}${capacity}%%{F-}%{A}"
 printf '%s\n' "$line"
