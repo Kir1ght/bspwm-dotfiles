@@ -43,7 +43,7 @@ super + w
     firefox
 
 super + shift + w
-    firefox --private-window
+    chromium --new-window
 
 # Launch File Manager (E = Explorer / Thunar)
 super + e
