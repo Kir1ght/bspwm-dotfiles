@@ -57,9 +57,6 @@ bspc config borderless_monocle true
 bspc config active_border_color "${ACTIVE_BORDER:-#ff79c6}"
 bspc config presel_feedback_color "${PRESEL_FEEDBACK:-#6272a4}"
 
-# fix pointer
-timeout 2 xsetroot -cursor_name left_ptr
-
 # gaps
 bspc config gapless_monocle false
 bspc config window_gap 8
@@ -77,8 +74,9 @@ bspc config pointer_action3 resize_corner
 # rules
 bspc rule -a feh state=floating
 
-# start resources
+# Load Xcursor settings before setting the root window pointer.
 timeout 2 xrdb merge "$HOME/.Xresources"
+timeout 2 xsetroot -cursor_name left_ptr
 
 # Keyboard layout: configure here too, because ly starts bspwm directly and
 # never runs ~/.xinitrc. Re-applying unconditionally would switch the user back

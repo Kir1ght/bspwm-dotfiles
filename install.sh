@@ -402,9 +402,31 @@ backup_configs() {
     fi
 }
 
+install_cursor_theme() (
+    local theme=Bibata-Original-Classic
+    local icons="$HOME/.local/share/icons"
+    local url="https://github.com/ful1e5/Bibata_Cursor/releases/download/v2.0.7"
+    local checksum=158b2e7e1b7f6d0eec1af80a93172960dd083b652fef7589575ee984673cc468
+    local tmp
+
+    [[ -r "$icons/$theme/cursors/left_ptr" || -r "/usr/share/icons/$theme/cursors/left_ptr" ]] && return 0
+
+    mkdir -p "$icons" || return 1
+    tmp=$(mktemp -d "$icons/.bibata.XXXXXXXX") || return 1
+    trap 'rm -rf -- "$tmp"' EXIT
+
+    log "Installing $theme..."
+    curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "$url/$theme.tar.xz" -o "$tmp/theme.tar.xz" &&
+        printf '%s  %s\n' "$checksum" "$tmp/theme.tar.xz" | sha256sum --check --status &&
+        tar -xf "$tmp/theme.tar.xz" -C "$tmp" &&
+        mv -nT -- "$tmp/$theme" "$icons/$theme" &&
+        [[ -r "$icons/$theme/cursors/left_ptr" ]]
+)
+
 install_configs() {
     log "Copying dotfiles..."
     backup_configs
+    install_cursor_theme || warn "Could not install Bibata Original Classic; X11 will use a fallback cursor."
 
     mkdir -p "$HOME/.config" "$HOME/.themes" "$HOME/.local/bin"
     cp -a "$CONFIG_SRC/." "$HOME/.config/"

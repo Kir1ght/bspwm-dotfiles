@@ -7,6 +7,9 @@ Xft.rgba:       rgb
 Xft.lcdfilter:  lcddefault
 Xft.dpi:   100
 
+Xcursor.theme: Bibata-Original-Classic
+Xcursor.size: 24
+
 st.font:         JetBrainsMono Nerd Font:style=Medium:pixelsize=20
 
 ! window border inner
