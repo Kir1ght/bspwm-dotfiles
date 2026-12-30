@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Pair and connect the selected device with a temporary BlueZ agent."""
+import sys
+
+from gi.repository import Gio, GLib
+
+AGENT = "/org/bspwm/BluetoothMenu"
+MANAGER = "org.bluez.AgentManager1"
+DEVICE = "org.bluez.Device1"
+AUDIO_SINK = "0000110b-0000-1000-8000-00805f9b34fb"
+FLAGS = Gio.DBusCallFlags.NONE
+XML = """
+<node><interface name="org.bluez.Agent1">
+  <method name="Release"/>
+  <method name="Cancel"/>
+  <method name="RequestConfirmation"><arg type="o"/><arg type="u"/></method>
+  <method name="RequestAuthorization"><arg type="o"/></method>
+  <method name="AuthorizeService"><arg type="o"/><arg type="s"/></method>
+  <method name="RequestPinCode"><arg type="o"/><arg type="s" direction="out"/></method>
+  <method name="RequestPasskey"><arg type="o"/><arg type="u" direction="out"/></method>
+  <method name="DisplayPinCode"><arg type="o"/><arg type="s"/></method>
+  <method name="DisplayPasskey"><arg type="o"/><arg type="u"/><arg type="q"/></method>
+</interface></node>
+"""
+
+
+class Agent:
+    def __init__(self, owner, device, label):
+        self.owner = owner
+        self.device = device
+        self.label = GLib.markup_escape_text(label)
+        self.dialog = None
+        self.rejected = False
+
+    def cancel(self):
+        if self.dialog:
+            self.dialog.force_exit()
+            self.dialog = None
+
+    def handle(self, bus, sender, path, interface, method, params, invocation):
+        args = params.unpack()
+        if sender != self.owner or (args and args[0] != self.device):
+            invocation.return_dbus_error("org.bluez.Error.Rejected", "Wrong device or sender")
+            return
+        self.cancel()
+        if method in ("Cancel", "Release"):
+            invocation.return_value(None)
+            return
+
+        message = self.label
+        options = ["-no-custom"]
+        rows = "No\nYes\n"
+        if method == "RequestConfirmation":
+            prompt = f"Код {args[1]:06d} совпадает?"
+        elif method == "AuthorizeService":
+            prompt = "Разрешить сервис?"
+            message += "\n" + GLib.markup_escape_text(args[1])
+        elif method == "RequestAuthorization":
+            prompt = "Разрешить сопряжение?"
+        elif method in ("RequestPinCode", "RequestPasskey"):
+            prompt = "PIN:" if method == "RequestPinCode" else "Passkey:"
+            options, rows = ["-password"], ""
+        else:
+            code = f"{args[1]:06d}" if method == "DisplayPasskey" else args[1]
+            prompt, rows = f"Введите на устройстве: {code}", "OK\n"
+
+        argv = ["rofi", "-theme", "network.rasi", "-dmenu", "-p", prompt,
+                "-mesg", message, *options]
+        flags = Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
+        try:
+            self.dialog = Gio.Subprocess.new(argv, flags)
+        except GLib.Error as error:
+            self.rejected = True
+            invocation.return_dbus_error("org.bluez.Error.Canceled", error.message)
+            return
+        # Keep the bus responsive: BlueZ can cancel while rofi is still open.
+        if method.startswith("Display"):
+            invocation.return_value(None)
+            invocation = None
+        self.dialog.communicate_utf8_async(rows, None, self.answered, (method, invocation))
+
+    def answered(self, dialog, result, request):
+        method, invocation = request
+        try:
+            _, answer, _ = dialog.communicate_utf8_finish(result)
+            answer = answer.rstrip("\n") if dialog.get_successful() else ""
+        except GLib.Error:
+            answer = ""
+        if dialog != self.dialog:
+            if invocation:
+                invocation.return_dbus_error("org.bluez.Error.Canceled", "Cancelled")
+            return
+        self.dialog = None
+        if not invocation:
+            return
+        if method == "RequestPinCode":
+            if 1 <= len(answer.encode()) <= 16:
+                invocation.return_value(GLib.Variant("(s)", (answer,)))
+                return
+        elif method == "RequestPasskey":
+            if answer.isascii() and answer.isdigit() and len(answer) <= 6:
+                invocation.return_value(GLib.Variant("(u)", (int(answer),)))
+                return
+        elif answer == "Yes":
+            invocation.return_value(None)
+            return
+        self.rejected = True
+        invocation.return_dbus_error("org.bluez.Error.Rejected", "Pairing rejected")
+
+
+def connect(adapter, address, action):
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+    owner, = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                           "org.freedesktop.DBus", "GetNameOwner",
+                           GLib.Variant("(s)", ("org.bluez",)), None, FLAGS, 3000).unpack()
+
+    def call(path, interface, method, args=None):
+        return bus.call_sync(owner, path, interface, method, args, None, FLAGS, 3000).unpack()
+
+    objects, = call("/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects")
+    for path, interfaces in objects.items():
+        props = interfaces.get(DEVICE, {})
+        controller = objects.get(props.get("Adapter"), {}).get("org.bluez.Adapter1", {})
+        if controller.get("Address") == adapter and props.get("Address") == address:
+            break
+    else:
+        sys.exit("Device unavailable. Scan for devices again.")
+
+    agent = Agent(owner, path, f"{props.get('Alias', address)} · {address}")
+    info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+    registration = bus.register_object(AGENT, info, agent.handle, None, None)
+    # RegisterAgent and Pair must share the same D-Bus connection. No change
+    # to the desktop's default agent is needed for a menu-initiated pairing.
+    call("/org/bluez", MANAGER, "RegisterAgent", GLib.Variant("(os)", (AGENT, "KeyboardDisplay")))
+
+    def request(method, timeout, args=None):
+        loop = GLib.MainLoop()
+        result = []
+
+        def done(connection, reply):
+            result.append(reply)
+            loop.quit()
+
+        bus.call(owner, path, DEVICE, method, args, None, FLAGS, timeout, None, done)
+        loop.run()
+        try:
+            bus.call_finish(result[0])
+        except GLib.Error as error:
+            reason = Gio.DBusError.get_remote_error(error)
+            if method != "Pair" and reason in (
+                    "org.bluez.Error.AlreadyConnected", "org.bluez.Error.InProgress"):
+                return  # The menu verifies the link and PipeWire output.
+            message = error.message.removeprefix("GDBus.Error:org.bluez.Error.")
+            print(f"{method}: {message}", file=sys.stderr)
+            # Only a failed generic Connect can fall back to A2DP. Never
+            # retry a rejected passkey, a failed Pair or an agent error.
+            if method == "Connect" and reason == "org.bluez.Error.Failed" and not agent.rejected:
+                sys.exit(2)
+            sys.exit(1)
+
+    try:
+        if not props.get("Paired"):
+            if action != "pair":
+                sys.exit("Device no longer paired. Choose Pair and connect.")
+            request("Pair", 65000)
+            call(path, "org.freedesktop.DBus.Properties", "Set",
+                 GLib.Variant("(ssv)", (DEVICE, "Trusted", GLib.Variant("b", True))))
+        if action == "audio":
+            request("ConnectProfile", 20000, GLib.Variant("(s)", (AUDIO_SINK,)))
+        else:
+            request("Connect", 30000)
+    finally:
+        agent.cancel()
+        call("/org/bluez", MANAGER, "UnregisterAgent", GLib.Variant("(o)", (AGENT,)))
+        bus.unregister_object(registration)
+
+
+if __name__ == "__main__":
+    try:
+        connect(*sys.argv[1:])
+    except GLib.Error as error:
+        sys.exit(error.message.removeprefix("GDBus.Error:org.bluez.Error."))

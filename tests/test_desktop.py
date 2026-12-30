@@ -711,35 +711,27 @@ esac
         self.assertEqual(result.stdout.splitlines(),
                          ["FIIO  (connected, 30%)", "Phone  (paired)"])
 
-    def test_bluetooth_pairing_confirms_the_code_in_the_menu(self):
+    def bluetooth_session(self, **env):
+        self.stub("sleep", "exit 0\n")
         self.stub("bluetoothctl", r"""case "$1" in
---agent)
-    [ -t 0 ] || exit 1
-    IFS= read -r command
-    printf 'Request confirmation\nConfirm passkey 123456 (yes/no): '
-    IFS= read -r answer
-    printf '%s\n' "$answer" >"$HOME/bt-answer"
-    printf '\nPairing successful\n'
-    : >"$HOME/bt-state"
-    ;;
 info)
-    printf 'Name: Phone\nAlias: Phone\n'
-    if [ -e "$HOME/bt-state" ]; then
-        printf 'Paired: yes\nConnected: yes\n'
-    else
-        printf 'Paired: no\nConnected: no\n'
-    fi
+    printf 'Alias: FIIO\nUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)\n'
+    [ -e "$HOME/paired" ] && echo 'Paired: yes' || echo 'Paired: no'
+    # A transport can exist before a bond or an audio profile does.
+    echo 'Connected: yes'
     ;;
 devices)
-    echo "Device AA:BB:CC:DD:EE:FF Phone"
+    echo "Device AA:BB:CC:DD:EE:FF FIIO"
     ;;
 show)
     printf 'Controller A8:E2:91:14:CA:41\nName: krgt\nAlias: krgt\n'
     printf 'Powered: yes\nDiscoverable: no\nPairable: no\n'
     ;;
-trust|connect) exit 0 ;;
 *) exit 1 ;;
 esac
+""")
+        self.stub("pactl", r"""
+[ -e "$HOME/connected" ] && echo '42 bluez_output.AA_BB_CC_DD_EE_FF.1'
 """)
         self.stub("rofi", r"""prompt=""
 previous=""
@@ -749,23 +741,75 @@ for arg; do
 done
 case "$prompt" in
 Bluetooth)
-    [ -e "$HOME/bt-state" ] || echo "Phone  (available)"
+    [ -e "$HOME/selected" ] || head -n1
     ;;
-Phone)
-    if [ -e "$HOME/bt-state" ]; then echo "Back"; else echo "Pair and connect"; fi
+FIIO)
+    if [ ! -e "$HOME/selected" ]; then
+        touch "$HOME/selected"
+        head -n1
+    fi
     ;;
 Код*)
     printf '%s\n' "$prompt" >"$HOME/code-prompt"
-    echo Yes
+    cat >"$HOME/answers"
+    echo "${ANSWER:-Yes}"
     ;;
+PIN:*|Passkey:*) echo "${ANSWER:-001234}" ;;
 esac
 """)
-        self.stub("notify-send", "exit 0\n")
-        result = self.run_script("bluetooth-menu")
+        self.stub("notify-send", 'echo "$*" >>"$HOME/notifications"\n')
+        result = subprocess.run(
+            ["dbus-run-session", "--", sys.executable, str(ROOT / "tests/bluez_fixture.py"),
+             str(ROOT / "bin/bluetooth-menu")],
+            env=dict(self.env, **env), capture_output=True, text=True, timeout=8, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.home / "bt-answer").read_text().strip(), "yes")
-        self.assertIn("123456", (self.home / "code-prompt").read_text())
-        self.assertNotIn("Invalid", result.stderr)
+        return result.stdout.splitlines(), (self.home / "notifications").read_text()
+
+    def test_bluetooth_pairing_confirms_the_code_in_the_menu(self):
+        calls, messages = self.bluetooth_session()
+        self.assertEqual(calls, ["GetManagedObjects", "RegisterAgent", "Pair", "Set",
+                                 "Connect", "UnregisterAgent"], messages)
+        self.assertIn("001234", (self.home / "code-prompt").read_text())
+        self.assertEqual((self.home / "answers").read_text(), "No\nYes\n")
+        self.assertIn("Connected: FIIO", messages)
+
+    def test_bluetooth_rejection_never_trusts_or_connects(self):
+        calls, messages = self.bluetooth_session(ANSWER="No")
+        self.assertEqual(calls[-2:], ["Pair", "UnregisterAgent"], messages)
+        self.assertIn("AuthenticationRejected", messages)
+        self.assertFalse((self.home / "paired").exists())
+
+    def test_bluetooth_numeric_passkey(self):
+        calls, messages = self.bluetooth_session(BT_PROMPT="RequestPasskey")
+        self.assertIn("Connect", calls, messages)
+
+    def test_bluetooth_pin_keeps_leading_zeros(self):
+        calls, messages = self.bluetooth_session(BT_PROMPT="RequestPinCode")
+        self.assertIn("Connect", calls, messages)
+
+    def test_bluetooth_invalid_passkey_is_rejected(self):
+        calls, messages = self.bluetooth_session(BT_PROMPT="RequestPasskey", ANSWER="1234567")
+        self.assertEqual(calls[-2:], ["Pair", "UnregisterAgent"], messages)
+        self.assertIn("AuthenticationRejected", messages)
+
+    def test_bluetooth_falls_back_to_stereo_without_pairing_again(self):
+        calls, messages = self.bluetooth_session(FAIL_CONNECT="1")
+        self.assertEqual(calls.count("Pair"), 1)
+        self.assertEqual(calls.count("ConnectProfile"), 1)
+        self.assertIn("Connected: FIIO", messages)
+
+    def test_bluetooth_connect_failure_after_pairing_is_reported(self):
+        calls, messages = self.bluetooth_session(FAIL_CONNECT="all")
+        self.assertIn("Connect", calls)
+        self.assertIn("profile-unavailable", messages)
+        self.assertNotIn("Connected: FIIO", messages)
+
+    def test_bluetooth_reconnect_without_audio_does_not_repeat_pairing(self):
+        (self.home / "paired").touch()
+        calls, messages = self.bluetooth_session()
+        self.assertEqual(calls, ["GetManagedObjects", "RegisterAgent", "Connect",
+                                 "UnregisterAgent"], messages)
+        self.assertIn("Connected: FIIO", messages)
 
     def test_night_mode_state_follows_the_gamma_ramp(self):
         self.stub("redshift", 'printf "%s\\n" "$*" >"$HOME/redshift-args"\n')

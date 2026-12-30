@@ -18,10 +18,6 @@ flock -n 9 || exit 0
 bluetoothctl() {
     if [[ ${1:-} == --timeout ]]; then
         LC_ALL=C timeout -k 1 12 bluetoothctl "$@"
-    elif [[ ${1:-} == --agent ]]; then
-        # The pairing agent stays alive while the user confirms the code in
-        # the menu, so it needs a much longer budget than a normal query.
-        LC_ALL=C timeout -k 1 60 bluetoothctl "$@"
     else
         LC_ALL=C timeout -k 1 3 bluetoothctl "$@"
     fi
@@ -186,10 +182,11 @@ collect_devices() {
         [ -n "$mac" ] || continue
 
         info=$(bluetoothctl info "$mac" 2>/dev/null)
-        if grep -q 'Connected: yes' <<<"$info"; then
+        if grep -q '^[[:space:]]*Connected: yes' <<<"$info"; then
             state=connected
+            grep -q '^[[:space:]]*Paired: yes' <<<"$info" || state="connected, not paired"
             prio=0
-        elif grep -q 'Paired: yes' <<<"$info"; then
+        elif grep -q '^[[:space:]]*Paired: yes' <<<"$info"; then
             state=paired
             prio=1
         else
@@ -239,126 +236,61 @@ collect_devices() {
     done < <(printf '%s\n' "${tmp[@]}" | sort -t$'\t' -k1,1n -k2,2)
 }
 
+audio_sink() {
+    pactl list short sinks 2>/dev/null |
+        awk -v m="${1//:/_}" '$2 ~ "^bluez_output\\." m { print $2; exit }'
+}
+
+needs_audio() {
+    grep -qi '^[[:space:]]*UUID: .*0000110b-' <<<"$2" && [[ -z $(audio_sink "$1") ]]
+}
+
 connect_device() {
-    local mac=$1 name=$2 i
-    notify "Connecting to $name..."
-    timeout 20 bluetoothctl connect "$mac" >/dev/null 2>&1
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes' && break
-        sleep 0.5
-    done
-    if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
-        notify "Connected: $name"
+    local mac=$1 name=$2 action=${3:-connect} error info i status
+    local -a helper=("$(dirname "$0")/bluetooth-connect" "$(adapter_mac)" "$mac")
+    if [[ $action == pair ]]; then
+        notify "Pairing with $name..."
     else
-        notify "Could not connect to $name"
+        notify "Connecting to $name..."
     fi
-}
-
-pair_confirm() {
-    local question=$1 answer
-    answer=$(printf 'No\nYes\n' |
-        rofi -theme network.rasi -dmenu -i -p "$question")
-    [[ $answer == Yes ]]
-}
-
-pair_input() {
-    local question=$1
-    rofi -theme network.rasi -dmenu -p "$question" </dev/null
-}
-
-# Pair through an interactive bluetoothctl agent. The prompts are read one
-# character at a time because BlueZ writes "(yes/no):" and "Enter PIN code:"
-# without a newline; a line-based read would wait until the answer is sent.
-pair_device() {
-    local mac=$1 name=$2 clean code pin answer ch status
-    local bt_in bt_out bt_pid deadline
-    notify "Pairing with $name..."
-    # bluetoothctl disables its agent prompts when stdin is not a tty, so run
-    # it under a pseudo-terminal while this script owns the pipes.
-    coproc BTAGENT {
-        timeout -k 1 60 script -q -e -f -E never \
-            -c "bluetoothctl --agent KeyboardDisplay" /dev/null 2>&1
-    }
-    bt_in=${BTAGENT[1]}
-    bt_out=${BTAGENT[0]}
-    bt_pid=$BTAGENT_PID
-    if ! { printf 'pair %s\n' "$mac" >&"$bt_in"; } 2>/dev/null; then
-        notify "Could not start the Bluetooth agent"
+    error=$("${helper[@]}" "$action" 2>&1)
+    status=$?
+    if (( status != 0 && status != 2 )); then
+        notify "Bluetooth: $name" "${error##*$'\n'}"
         return 1
     fi
-    deadline=$((SECONDS + 45))
-    clean=""
-    while (( SECONDS < deadline )); do
-        # bash closes the coprocess pipes when the agent exits; reading a
-        # closed descriptor would print an error into the menu output.
-        [[ -e /proc/$$/fd/$bt_out ]] || break
-        if IFS= read -r -N 1 -t 0.2 ch <&"$bt_out" 2>/dev/null; then
-            clean+=$ch
-        else
-            status=$?
-            # 142 is the timeout; anything else is EOF or a closed pipe.
-            (( status > 128 )) || break
-            kill -0 "$bt_pid" 2>/dev/null || break
-            continue
+    # A temporary ACL link during pairing is not a usable audio connection.
+    for ((i=0; i<16; i++)); do
+        info=$(bluetoothctl info "$mac" 2>/dev/null)
+        if grep -q '^[[:space:]]*Paired: yes' <<<"$info"; then
+            if needs_audio "$mac" "$info"; then
+                # Some receivers refuse HFP. Give automatic profile setup
+                # two seconds, then request stereo once, without re-pairing.
+                if (( i == 4 )); then
+                    if ! error=$("${helper[@]}" audio 2>&1); then
+                        notify "Bluetooth: $name" "${error##*$'\n'}"
+                        return 1
+                    fi
+                    status=0
+                fi
+            elif (( status != 0 )) && ! grep -qi '^[[:space:]]*UUID: .*0000110b-' <<<"$info"; then
+                notify "Bluetooth: $name" "$error"
+                return 1
+            elif grep -q '^[[:space:]]*Connected: yes' <<<"$info"; then
+                notify "Connected: $name"
+                return 0
+            fi
         fi
-        clean=$(printf '%s' "$clean" | strip_ansi)
-        case "$clean" in
-            *"Confirm passkey "*"(yes/no):"*)
-                code=${clean##*Confirm passkey }
-                code=${code%% *}
-                if pair_confirm "Код $code совпадает?"; then
-                    { printf '%s\n' "yes" >&"$bt_in"; } 2>/dev/null || true
-                else
-                    { printf '%s\n' "no" >&"$bt_in"; } 2>/dev/null || true
-                    notify "Pairing cancelled"
-                    break
-                fi
-                clean=""
-                ;;
-            *"Authorize service "*"(yes/no):"*)
-                if pair_confirm "Разрешить сервис?"; then
-                    { printf 'yes\n' >&"$bt_in"; } 2>/dev/null || true
-                else
-                    { printf 'no\n' >&"$bt_in"; } 2>/dev/null || true
-                    notify "Pairing cancelled"
-                    break
-                fi
-                clean=""
-                ;;
-            *"Enter PIN code:"*)
-                pin=$(pair_input "PIN code:")
-                { printf '%s\n' "$pin" >&"$bt_in"; } 2>/dev/null || true
-                clean=""
-                ;;
-            *"Enter passkey (number in 0-999999):"*)
-                pin=$(pair_input "Passkey:")
-                { printf '%s\n' "$pin" >&"$bt_in"; } 2>/dev/null || true
-                clean=""
-                ;;
-            *"Pairing successful"* | *"Failed to pair"* | *"AuthenticationFailed"* | *"Device "*"not available"*)
-                clean=""
-                break
-                ;;
-        esac
+        sleep 0.5
     done
-
-    { printf 'quit\n' >&"$bt_in"; } 2>/dev/null || true
-    exec {bt_in}>&- 2>/dev/null || true
-    for _ in 1 2 3 4 5; do
-        kill -0 "$bt_pid" 2>/dev/null || break
-        sleep 0.2
-    done
-    kill "$bt_pid" 2>/dev/null || true
-    wait "$bt_pid" 2>/dev/null || true
-    exec {bt_out}<&- 2>/dev/null || true
-
-    if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Paired: yes'; then
-        bluetoothctl trust "$mac" >/dev/null 2>&1
-        timeout 20 bluetoothctl connect "$mac" >/dev/null 2>&1
-        notify "Paired: $name"
-    else
+    if ! grep -q '^[[:space:]]*Paired: yes' <<<"$info"; then
         notify "Could not pair with $name"
+    elif grep -q '^[[:space:]]*Connected: yes' <<<"$info"; then
+        notify "Bluetooth: $name" "Connected, but the audio output is not ready"
+    else
+        notify "Paired, but could not connect to $name"
     fi
+    return 1
 }
 
 forget_device() {
@@ -375,8 +307,7 @@ forget_device() {
 
 use_audio_sink() {
     local mac=$1 name=$2 sink id
-    sink=$(pactl list short sinks 2>/dev/null |
-        awk -v m="${mac//:/_}" '$2 ~ "^bluez_output\\." m { print $2; exit }')
+    sink=$(audio_sink "$mac")
     if [ -z "$sink" ]; then
         notify "No audio output for $name yet"
         return
@@ -405,7 +336,7 @@ codec_menu() {
     if ! printf '%s\n' "$block" | profile_lines | grep -q 'a2dp-sink'; then
         bluetoothctl disconnect "$mac" >/dev/null 2>&1
         sleep 1
-        timeout 20 bluetoothctl connect "$mac" >/dev/null 2>&1
+        connect_device "$mac" "$name" || return
         sleep 2
         block=$(card_block "$card")
         active=$(printf '%s\n' "$block" | sed -n 's/^[[:space:]]*Active Profile: //p' | head -n1)
@@ -454,28 +385,30 @@ codec_menu() {
 
 device_menu() {
     local mac=$1
-    local info name state choice
+    local info name paired connected choice
     while :; do
         info=$(bluetoothctl info "$mac" 2>/dev/null)
         name=$(sed -n 's/^[[:space:]]*Alias: //p' <<<"$info" | head -n1)
         [ -n "$name" ] || name=$UNKNOWN
         [[ "$name" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] && name=$UNKNOWN
 
-        state=available
-        grep -q 'Paired: yes' <<<"$info" && state=paired
-        grep -q 'Connected: yes' <<<"$info" && state=connected
+        paired=no
+        connected=no
+        grep -q '^[[:space:]]*Paired: yes' <<<"$info" && paired=yes
+        grep -q '^[[:space:]]*Connected: yes' <<<"$info" && connected=yes
 
         local -a opts=()
-        if [ "$state" = connected ]; then
+        if [[ $paired == no ]]; then
+            opts+=("Pair and connect")
+        elif [[ $connected == no ]] || needs_audio "$mac" "$info"; then
+            opts+=("Connect")
+        fi
+        if [[ $connected == yes ]]; then
             opts+=("Disconnect")
-            if grep -q '^[[:space:]]*Icon: audio' <<<"$info"; then
+            if [[ $paired == yes ]] && grep -q '^[[:space:]]*Icon: audio' <<<"$info"; then
                 opts+=("Codec: $(active_codec_label "$mac")")
                 opts+=("Use as audio output")
             fi
-        elif [ "$state" = paired ]; then
-            opts+=("Connect")
-        else
-            opts+=("Pair and connect")
         fi
         opts+=("Details")
         if grep -q 'Trusted: yes' <<<"$info"; then
@@ -483,14 +416,14 @@ device_menu() {
         else
             opts+=("Trusted: no")
         fi
-        [ "$state" != available ] && opts+=("Forget device")
+        [[ $paired == yes || $connected == yes ]] && opts+=("Forget device")
         opts+=("$BACK")
 
         choice=$(printf '%s\n' "${opts[@]}" | rofi -theme network.rasi -dmenu -i -p "$name")
         case "$choice" in
             "" | "$BACK") return ;;
             Connect) connect_device "$mac" "$name" ;;
-            "Pair and connect") pair_device "$mac" "$name" ;;
+            "Pair and connect") connect_device "$mac" "$name" pair ;;
             Disconnect)
                 bluetoothctl disconnect "$mac" >/dev/null 2>&1
                 notify "Disconnected: $name"

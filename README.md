@@ -115,9 +115,12 @@ NetworkManager profile is reused.
 alias, never by a bare MAC address, with state, the active codec and battery
 charge. Per device you can connect or disconnect, pair, trust, pick the A2DP
 codec (SBC, SBC-XQ, AAC, LDAC, aptX, aptX HD — whatever PipeWire offers for
-the connected device), make it the default audio output, or forget it. When
-pairing, the code shown by the phone appears in rofi: check it and choose Yes
-or No; a PIN or passkey for older devices is entered in the menu as well. The
+the connected device), make it the default audio output, or forget it.
+**Pair and connect** stays available until the device is paired, even if a
+temporary connection exists. A temporary BlueZ agent handles the selected
+device's code, PIN or passkey in rofi. Check the code before choosing Yes.
+Saved devices use **Connect** without pairing again. For A2DP receivers the
+menu checks the actual audio output and tries stereo once if it is missing. The
 main menu also rescans, switches the adapter on or off, opens its settings
 (name, discoverable, pairable, rename), disconnects every device, and shows
 device details: MAC, paired/trusted/connected state, charge, RSSI and transmit
